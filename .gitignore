@@ -10,3 +10,4 @@
 ._*
 __pycache__/
 *.py[cod]
+vkd3d-proton.cache*

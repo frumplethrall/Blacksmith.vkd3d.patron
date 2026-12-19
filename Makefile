@@ -1,12 +1,13 @@
 # Standalone Blacksmith Patron: vkd3d.patron
 # Builds strictly against an installed Blacksmith SDK (zero Blacksmith repo access).
 
-BLACKSMITH_SDK      ?= /Applications/Blacksmith/SDK
-PATRONS_INSTALL_DIR ?= /Applications/Blacksmith/Patrons
+BLACKSMITH_SDK      ?= $(HOME)/Library/Application Support/Blacksmith/SDK
+PATRONS_INSTALL_DIR ?= $(HOME)/Library/Application Support/Blacksmith/Patrons
 DESTDIR             ?=
 RELEASE_DIR         ?= $(abspath $(CURDIR)/../..)/Release Build
 
-include $(BLACKSMITH_SDK)/share/blacksmith-sdk.mk
+_BS_SP              := $(subst ,, )
+include $(subst $(_BS_SP),\$(_BS_SP),$(BLACKSMITH_SDK))/share/blacksmith-sdk.mk
 
 PATRON_NAME     := vkd3d
 PATRON_TITLE    := VKD3D-Proton (D3D12 over Vulkan)
@@ -95,7 +96,7 @@ $(COMP_CS_DXIL): tests/shaders/d3d12_compute.hlsl | $(GEN)
 	$(DXC) -T cs_6_0 -E cs_main -Vn g_d3d12_compute_cs_dxil -Fh $@ $<
 
 $(WINE_GEN_ALL): wine_bridge.conf | $(GEN)
-	$(BS_SDK_WINEGEN) wine_bridge.conf --out-dir $(GEN)
+	"$(BS_SDK_WINEGEN)" wine_bridge.conf --out-dir $(GEN)
 
 $(OBJ)/%.o: src/%.c $(WINE_GEN_HOST_H) | $(OBJ)
 	$(BS_CC) $(BS_PATRON_CFLAGS) $(LOCAL_INC) -DP_PATRON_VERSION_STR='"$(PATRON_VERSION)"' -MMD -MP -c $< -o $@
@@ -103,16 +104,16 @@ $(OBJ)/%.o: src/%.c $(WINE_GEN_HOST_H) | $(OBJ)
 $(OBJ)/vkd3d_wine_host.o: $(WINE_GEN_HOST_C) $(WINE_GEN_HOST_H) | $(OBJ)
 	$(BS_CC) $(BS_PATRON_CFLAGS) $(LOCAL_INC) -c $< -o $@
 
-$(ENTRY_OBJ): $(BS_SDK_ENTRY_C) | $(OBJ)
+$(ENTRY_OBJ): $(BS_SDK_ENTRY_C_MK) | $(OBJ)
 	$(BS_CC) $(BS_PATRON_CFLAGS) -DBS_PATRON_ENTRY_FN=p_$(PATRON_NAME)_get_contract_v1 \
 		-DBS_PATRON_META_STEM='"$(PATRON_NAME)"' -DBS_PATRON_META_TITLE='"$(PATRON_TITLE)"' \
-		-c $< -o $@
+		-c "$<" -o $@
 
 $(OBJ)/pe_ec_vkd3d_wine_pe.o: $(WINE_GEN_PE_C) include/p_vkd3d_rpc_pe.h | $(OBJ)
-	"$(BS_PE_EC_CC)" $(BS_PE_CFLAGS) -include include/p_vkd3d_rpc_pe.h -c $< -o $@
+	"$(BS_PE_EC_CC)" $(BS_PE_CFLAGS) -include include/p_vkd3d_rpc_pe.h -c "$<" -o $@
 
-$(OBJ)/pe_ec_bs_wine_bridge.o: $(BS_SDK_WINE_BRIDGE_C) | $(OBJ)
-	"$(BS_PE_EC_CC)" $(BS_PE_CFLAGS) -c $< -o $@
+$(OBJ)/pe_ec_bs_wine_bridge.o: $(BS_SDK_WINE_BRIDGE_C_MK) | $(OBJ)
+	"$(BS_PE_EC_CC)" $(BS_PE_CFLAGS) -c "$<" -o $@
 
 $(OBJ)/pe_ec_%.o: $(WINE_PE_DIR)/%.c $(WINE_PE_DIR)/d3d12_pe_internal.h include/p_vkd3d_rpc_pe.h include/p_vkd3d_rpc_pod.h | $(OBJ)
 	"$(BS_PE_EC_CC)" $(BS_PE_CFLAGS) -Iinclude -I$(WINE_PE_DIR) -c $< -o $@
@@ -124,8 +125,8 @@ $(WINE_EC_DLL): $(WINE_PE_EC_OBJS) $(WINE_PE_DEF) | $(BUILD)
 $(OBJ)/pe_x64_vkd3d_wine_pe.o: $(WINE_GEN_PE_C) include/p_vkd3d_rpc_pe.h | $(OBJ)
 	"$(BS_PE_X64_CC)" $(BS_PE_CFLAGS) -include include/p_vkd3d_rpc_pe.h -c $< -o $@
 
-$(OBJ)/pe_x64_bs_wine_bridge.o: $(BS_SDK_WINE_BRIDGE_C) | $(OBJ)
-	"$(BS_PE_X64_CC)" $(BS_PE_CFLAGS) -c $< -o $@
+$(OBJ)/pe_x64_bs_wine_bridge.o: $(BS_SDK_WINE_BRIDGE_C_MK) | $(OBJ)
+	"$(BS_PE_X64_CC)" $(BS_PE_CFLAGS) -c "$<" -o $@
 
 $(OBJ)/pe_x64_%.o: $(WINE_PE_DIR)/%.c $(WINE_PE_DIR)/d3d12_pe_internal.h include/p_vkd3d_rpc_pe.h include/p_vkd3d_rpc_pod.h | $(OBJ)
 	"$(BS_PE_X64_CC)" $(BS_PE_CFLAGS) -Iinclude -I$(WINE_PE_DIR) -c $< -o $@
@@ -136,9 +137,9 @@ $(WINE_X64_DLL): $(WINE_PE_X64_OBJS) $(WINE_PE_DEF) | $(BUILD)
 
 wine-pe: $(WINE_PE_DLLS)
 
-$(BUNDLE_BIN): $(OBJS) $(ENTRY_OBJ) $(BS_SDK_HOST_LIB) $(WINE_PE_DLLS) $(WINE_GEN_MANIFEST) | $(BUILD)
-	$(BS_CC) $(BS_PATRON_LDFLAGS) -o $(OBJ)/$(PATRON_NAME).bin $(OBJS) $(ENTRY_OBJ) $(BS_SDK_HOST_LIB)
-	$(BS_SDK_PACK) --name "$(PATRON_NAME)" --bin "$(OBJ)/$(PATRON_NAME).bin" --out "$(BUNDLE)" \
+$(BUNDLE_BIN): $(OBJS) $(ENTRY_OBJ) $(BS_SDK_HOST_LIB_MK) $(WINE_PE_DLLS) $(WINE_GEN_MANIFEST) | $(BUILD)
+	$(BS_CC) $(BS_PATRON_LDFLAGS) -o $(OBJ)/$(PATRON_NAME).bin $(OBJS) $(ENTRY_OBJ) "$(BS_SDK_HOST_LIB)"
+	"$(BS_SDK_PACK)" --name "$(PATRON_NAME)" --bin "$(OBJ)/$(PATRON_NAME).bin" --out "$(BUNDLE)" \
 		--title "$(PATRON_TITLE)" --version "$(PATRON_VERSION)" \
 		--min-sdk "$(BS_SDK_VERSION)" \
 		--provides "$(PATRON_PROVIDES)" --requires "$(PATRON_REQUIRES)" \
@@ -243,7 +244,7 @@ NATIVE_OBJS := $(patsubst native/%.c,$(OBJ)/%.o,$(NATIVE_SRCS))
 
 $(OBJ)/bs_vkd3d_%.o: native/bs_vkd3d_%.c native/bs_vkd3d_rpc_internal.h include/p_vkd3d_contract.h include/p_vkd3d_rpc_pod.h $(WINE_GEN_HOST_H) $(NATIVE_ARCHIVES) | $(OBJ)
 	$(BS_CC) -arch arm64 -O2 -std=c11 -fPIC -fvisibility=hidden -Wall -Wextra -Werror \
-		-Wno-unused-parameter -Iinclude -Inative -I$(GEN) -I$(BS_SDK_INCDIR) \
+		-Wno-unused-parameter -Iinclude -Inative -I$(GEN) -I"$(BS_SDK_INCDIR)" \
 		-I$(VKD3D_UPSTREAM_SRC)/include -I$(VKD3D_UPSTREAM_SRC)/include/private \
 		-I$(VKD3D_UPSTREAM_SRC)/khronos/Vulkan-Headers/include \
 		-I$(VKD3D_UPSTREAM_SRC)/khronos/SPIRV-Headers/include \
@@ -276,7 +277,7 @@ test: all
 	@mkdir -p $(BUILD)/test_patrons && rm -rf $(BUILD)/test_patrons/* && cp -R $(BUNDLE) "$(VK_PATRON)" $(BUILD)/test_patrons/
 	BS_CORE_STRICT=1 MTL_DEBUG_LAYER=1 $(BUILD)/test_p_vkd3d_gpu $(BUNDLE) "$(VK_PATRON)" $(BUILD)/test_patrons
 
-$(BUILD)/test_p_vkd3d_d3d12_gpu: tests/test_p_vkd3d_d3d12_gpu.c tests/test_d3d12_tri_fixture.h tests/test_d3d12_scene3d_fixture.h tests/test_d3d12_compute_indirect.h include/p_vkd3d_contract.h $(TRI_VS_DXIL) $(TRI_PS_DXIL) $(S3D_VS_DXIL) $(S3D_PS_DXIL) $(COMP_CS_DXIL) $(NATIVE_DYLIB) $(BS_SDK_HOST_LIB) | $(BUILD)
+$(BUILD)/test_p_vkd3d_d3d12_gpu: tests/test_p_vkd3d_d3d12_gpu.c tests/test_d3d12_tri_fixture.h tests/test_d3d12_scene3d_fixture.h tests/test_d3d12_compute_indirect.h include/p_vkd3d_contract.h $(TRI_VS_DXIL) $(TRI_PS_DXIL) $(S3D_VS_DXIL) $(S3D_PS_DXIL) $(COMP_CS_DXIL) $(NATIVE_DYLIB) $(BS_SDK_HOST_LIB_MK) | $(BUILD)
 	$(BS_CC) $(BS_HOST_CFLAGS) -Iinclude -Itests -I$(GEN) \
 		-I$(VKD3D_UPSTREAM_SRC)/include \
 		-I$(VKD3D_MESON_DIR)/libs/vkd3d-common/libvkd3d_common.a.p \
@@ -289,15 +290,15 @@ test-d3d12: all $(BUILD)/test_p_vkd3d_d3d12_gpu
 $(OBJ)/test_vkd3d_wine_pe.o: $(WINE_GEN_PE_C) include/p_vkd3d_rpc_pe.h tests/pe_sim/bs_wine_patron_bridge.h | $(OBJ)
 	$(BS_CC) $(BS_HOST_CFLAGS) -Itests/pe_sim -include include/p_vkd3d_rpc_pe.h -c $(WINE_GEN_PE_C) -o $@
 
-$(BUILD)/test_p_vkd3d_rpc_gpu: tests/test_p_vkd3d_rpc_gpu.c tests/pe_sim/bs_wine_patron_sim.c tests/pe_sim/bs_wine_patron_bridge.h $(OBJ)/test_vkd3d_wine_pe.o include/p_vkd3d_rpc_pod.h include/p_vkd3d_rpc_pe.h $(WINE_GEN_HOST_H) $(TRI_VS_DXIL) $(TRI_PS_DXIL) $(COMP_CS_DXIL) $(BS_SDK_HOST_LIB) | $(BUILD)
+$(BUILD)/test_p_vkd3d_rpc_gpu: tests/test_p_vkd3d_rpc_gpu.c tests/pe_sim/bs_wine_patron_sim.c tests/pe_sim/bs_wine_patron_bridge.h $(OBJ)/test_vkd3d_wine_pe.o include/p_vkd3d_rpc_pod.h include/p_vkd3d_rpc_pe.h $(WINE_GEN_HOST_H) $(TRI_VS_DXIL) $(TRI_PS_DXIL) $(COMP_CS_DXIL) $(BS_SDK_HOST_LIB_MK) | $(BUILD)
 	$(BS_CC) $(BS_HOST_CFLAGS) -Itests/pe_sim -Iinclude -I$(GEN) tests/test_p_vkd3d_rpc_gpu.c tests/pe_sim/bs_wine_patron_sim.c $(OBJ)/test_vkd3d_wine_pe.o $(BS_HOST_LDFLAGS) -o $@
 
 test-rpc: all $(BUILD)/test_p_vkd3d_rpc_gpu
 	@test -d "$(VK_PATRON)" || { echo "[SKIP] vk.patron not found at $(VK_PATRON)"; exit 0; }
 	BS_CORE_STRICT=1 MTL_DEBUG_LAYER=1 VKD3D_DEBUG=warn VKD3D_SHADER_CACHE_PATH=0 $(BUILD)/test_p_vkd3d_rpc_gpu $(BUNDLE) "$(VK_PATRON)"
 
-BLACKSMITH_RUNTIME  ?= /Applications/Blacksmith/Runtime
-BLACKSMITH_WINE_APP ?= $(firstword $(wildcard /Applications/Blacksmith/BlacksmithWINE.app $(abspath $(CURDIR)/../..)/BlacksmithWINE.app))
+BLACKSMITH_RUNTIME  ?= $(HOME)/Library/Application Support/Blacksmith/Runtime
+BLACKSMITH_WINE_APP ?= $(shell for p in "$(HOME)/Library/Application Support/Blacksmith/Runners/BlacksmithWINE.app" "$(abspath $(CURDIR)/../..)/BlacksmithWINE.app"; do [ -d "$$p" ] && { printf '%s' "$$p"; break; }; done)
 WIN32_HEADLESS_EXE  := $(BUILD)/tests/test_d3d12_headless_x64.exe
 WIN32_WINDOW_EXE    := $(BUILD)/tests/test_d3d12_window_x64.exe
 
@@ -366,7 +367,7 @@ run-wine-window: all $(WIN32_WINDOW_EXE)
 		--patrons-dir "$(abspath $(BUILD)/test_patrons)" \
 		waitforexitandrun "$(abspath $(WIN32_WINDOW_EXE))" $(WINDOW_ARGS)
 
-$(BUILD)/test_p_vkd3d_window: tests/test_p_vkd3d_window.c tests/test_d3d12_scene3d_fixture.h include/p_vkd3d_contract.h $(S3D_VS_DXIL) $(S3D_PS_DXIL) $(NATIVE_DYLIB) $(BS_SDK_HOST_LIB) | $(BUILD)
+$(BUILD)/test_p_vkd3d_window: tests/test_p_vkd3d_window.c tests/test_d3d12_scene3d_fixture.h include/p_vkd3d_contract.h $(S3D_VS_DXIL) $(S3D_PS_DXIL) $(NATIVE_DYLIB) $(BS_SDK_HOST_LIB_MK) | $(BUILD)
 	$(BS_CC) $(BS_HOST_CFLAGS) -Iinclude -Itests -I$(GEN) \
 		-I$(VKD3D_UPSTREAM_SRC)/include \
 		-I$(VKD3D_MESON_DIR)/libs/vkd3d-common/libvkd3d_common.a.p \

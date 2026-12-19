@@ -50,7 +50,7 @@ vkd3d.patron/
 
 ## Building, Auditing & Testing (Developers)
 
-Built strictly against an installed **[Blacksmith SDK](https://github.com/frumplethrall/Blacksmith.sdk)** (`BLACKSMITH_SDK`, default `/Applications/Blacksmith/SDK`):
+Built strictly against an installed **[Blacksmith SDK](https://github.com/frumplethrall/Blacksmith.sdk)** (`BLACKSMITH_SDK`, default `~/Library/Application Support/Blacksmith/SDK`):
 
 ```sh
 make               # build self-contained build/vkd3d.patron (+ Wine PE d3d12.dll)
@@ -60,7 +60,7 @@ make test-d3d12    # run headless D3D12 device, copy, swapchain, and DXIL pixel-
 make test-rpc      # run Guest RPC bridge verification tests
 make test-window   # open a live Blacksmith window and render 30 D3D12 DXIL frames
 make release       # stage verified Release Build/Patrons/vkd3d.patron
-make install       # install into /Applications/Blacksmith/Patrons/
+make install       # install into ~/Library/Application Support/Blacksmith/Patrons/
 ```
 
 ---
