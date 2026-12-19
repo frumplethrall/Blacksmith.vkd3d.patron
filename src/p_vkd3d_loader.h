@@ -14,6 +14,7 @@
 
 struct bs_nibbler;
 struct bs_temper_profile;
+struct bs_forge_config_service_v1;
 
 typedef struct p_vkd3d_loader p_vkd3d_loader_t;
 
@@ -42,6 +43,7 @@ int   p_vkd3d_loader_swapchain_resize(p_vkd3d_loader_t *l, p_vkd3d_swapchain_t *
                                       uint32_t width, uint32_t height,
                                       uint32_t buffer_count, uint32_t dxgi_format);
 void  p_vkd3d_loader_set_temper(p_vkd3d_loader_t *l, const struct bs_temper_profile *profile);
+void  p_vkd3d_loader_set_config(p_vkd3d_loader_t *l, const struct bs_forge_config_service_v1 *cfg);
 int   p_vkd3d_loader_get_wine_ops(p_vkd3d_loader_t *l, void *out_ops, uint32_t ops_size,
                                   void **out_user_ctx);
 void  p_vkd3d_loader_fill_status(p_vkd3d_loader_t *l, p_vkd3d_status_t *out);

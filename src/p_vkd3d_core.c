@@ -308,6 +308,7 @@ static int vkd3d_subsys_init(const bs_forge_services_v1_t *svc, void **out_ctx) 
     if (temper && temper->profile) {
         p_vkd3d_loader_set_temper(c->loader, temper->profile);
     }
+    p_vkd3d_loader_set_config(c->loader, bs_forge_lookup_config_v1(svc));
 
     c->service.size                = (uint32_t)sizeof(c->service);
     c->service.abi_version         = P_VKD3D_ABI_V1;

@@ -16,6 +16,7 @@
 #include "bs_bellows_lock.h"
 #include "bs_bellows_mem_ops.h"
 #include "bs_bellows_os.h"
+#include "bs_forge_config_contract.h"
 #include "bs_forge_runtime_contract.h"
 #include "bs_nibbler.h"
 
@@ -61,6 +62,7 @@ struct p_vkd3d_loader {
     const p_vkd3d_backend_v1_t     *unified_be;
     bs_os_dl_t                     *direct_dl;
     const struct bs_temper_profile *temper_profile;
+    const bs_forge_config_service_v1_t *config_svc;
     char                            runtime_dir[512];
 };
 
@@ -90,21 +92,11 @@ static int ldr_join_path(char *out, size_t cap, const char *dir, const char *fil
     return 1;
 }
 
-static int ldr_resolve_app_data_dir(char *out, size_t cap) {
-    const char *env_ad = bs_forge_env_path("BLACKSMITH_APP_DATA_DIR");
-    if (env_ad && env_ad[0]) {
-        size_t n = strlen(env_ad);
-        if (n + 1u <= cap) {
-            (void)bs_mem_copy(NULL, out, cap, env_ad, n);
-            out[n] = '\0';
-            return 1;
-        }
-    }
-    const char *home = bs_os_getenv("HOME");
-    if (home && home[0]) {
-        return ldr_join_path(out, cap, home, "Library/Application Support/Blacksmith");
-    }
-    return 0;
+void p_vkd3d_loader_set_config(p_vkd3d_loader_t *l, const bs_forge_config_service_v1_t *cfg) {
+    if (!l) return;
+    bs_lock_lock(&l->lock);
+    l->config_svc = cfg;
+    bs_lock_unlock(&l->lock);
 }
 
 static const p_vkd3d_backend_v1_t *ldr_active_backend_locked(const p_vkd3d_loader_t *l) {
@@ -182,15 +174,15 @@ static int ldr_discover_locked(p_vkd3d_loader_t *l) {
     const char *env_dir = bs_forge_env_path("BLACKSMITH_VKD3D_DIR");
     if (env_dir && env_dir[0] && ldr_try_dir_locked(l, env_dir)) return 1;
 
-    char app_data[512];
-    if (ldr_resolve_app_data_dir(app_data, sizeof(app_data))) {
-        static const char *const kAppSub[2] = {
-            "Patrons/vkd3d.patron/Contents/Frameworks",
-            "Runtime/vkd3d",
+    if (l->config_svc && l->config_svc->vt && l->config_svc->vt->get_dir) {
+        static const struct { bs_config_dir_kind_t kind; const char *sub; } kCfgSub[2] = {
+            { BS_CONFIG_DIR_PATRONS, "vkd3d.patron/Contents/Frameworks" },
+            { BS_CONFIG_DIR_FORGE,   "vkd3d"                            },
         };
         char cand[640];
         for (size_t i = 0u; i < 2u; i++) {
-            if (ldr_join_path(cand, sizeof(cand), app_data, kAppSub[i]) &&
+            const char *base = l->config_svc->vt->get_dir(l->config_svc->ctx, kCfgSub[i].kind);
+            if (base && base[0] && ldr_join_path(cand, sizeof(cand), base, kCfgSub[i].sub) &&
                 ldr_try_dir_locked(l, cand)) {
                 return 1;
             }
