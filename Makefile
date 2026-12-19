@@ -227,7 +227,7 @@ audit: all
 	@echo "[PASS] $(PATRON_NAME).patron self-contained SDK audit clean (MH_BUNDLE + TN2206 Frameworks/libvkd3d_native.dylib + ARM64EC/x64 wine/d3d12.dll, 1+1 exports, 0 frameworks, 0 globals, 0 CRT relocs, source manifest & deep codesign OK)"
 
 $(VKD3D_MESON_DIR)/build.ninja: $(VKD3D_UPSTREAM_SRC)/meson.build | $(BUILD)
-	PATH="$(abspath $(VKD3D_WIDL_BIN)):$$PATH" meson setup "$(VKD3D_MESON_DIR)" "$(VKD3D_UPSTREAM_SRC)" \
+	PATH="$$PATH:$(abspath $(VKD3D_WIDL_BIN))" meson setup "$(VKD3D_MESON_DIR)" "$(VKD3D_UPSTREAM_SRC)" \
 		--buildtype=release -Denable_tests=false -Denable_extras=false -Denable_trace=false
 
 $(NATIVE_ARCHIVES): $(VKD3D_MESON_DIR)/build.ninja

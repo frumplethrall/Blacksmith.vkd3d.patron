@@ -22,9 +22,9 @@ jobs:
           brew install meson ninja glslang
           curl -fsSL -o "$RUNNER_TEMP/llvm-mingw.tar.xz" \
             https://github.com/mstorsjo/llvm-mingw/releases/download/20261117/llvm-mingw-20261117-ucrt-macos-universal.tar.xz
-          mkdir -p "$RUNNER_TEMP/llvm-mingw"
+          mkdir -p "$RUNNER_TEMP/llvm-mingw" "$RUNNER_TEMP/widl-bin"
           tar -xJf "$RUNNER_TEMP/llvm-mingw.tar.xz" --strip-components=1 -C "$RUNNER_TEMP/llvm-mingw"
-          echo "$RUNNER_TEMP/llvm-mingw/bin" >> "$GITHUB_PATH"
+          ln -sf "$RUNNER_TEMP/llvm-mingw/bin/x86_64-w64-mingw32-widl" "$RUNNER_TEMP/widl-bin/widl"
 
       - name: Checkout upstream vkd3d-proton v3.2 & apply Blacksmith macOS patch
         run: |
@@ -47,7 +47,7 @@ jobs:
           make BLACKSMITH_SDK="$RUNNER_TEMP/sdk" \
             LLVM_MINGW_BIN="$RUNNER_TEMP/llvm-mingw/bin" \
             VKD3D_UPSTREAM_SRC="$RUNNER_TEMP/vkd3d-proton-3.2" \
-            VKD3D_WIDL_BIN="$RUNNER_TEMP/llvm-mingw/bin" \
+            VKD3D_WIDL_BIN="$RUNNER_TEMP/widl-bin" \
             RELEASE_DIR="$RUNNER_TEMP/out" audit release
 
       - name: Publish GitHub Release
