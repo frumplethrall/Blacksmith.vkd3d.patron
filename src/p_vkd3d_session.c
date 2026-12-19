@@ -3,7 +3,7 @@
  * Opaque borrowed Khronos Vulkan 1.4 session module for patron_vkd3d.
  *
  * Uses private, _Static_assert-verified Khronos Vulkan 1.4 C ABI PODs so
- * p_vkd3d.dylib has zero compile-time dependency on external Vulkan SDK headers.
+ * vkd3d.patron has zero compile-time dependency on external Vulkan SDK headers.
  * ZERO Apple frameworks, ZERO mutable globals, 100% Bellows memory & locks.
  */
 #include "p_vkd3d_session.h"

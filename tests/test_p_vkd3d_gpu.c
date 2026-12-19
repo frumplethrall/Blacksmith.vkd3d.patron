@@ -1,11 +1,11 @@
 /*
  * Blacksmith/patrons/patron_vkd3d/tests/test_p_vkd3d_gpu.c
- * Real-boundary native host GPU verification for patron_vkd3d (p_vkd3d.dylib)
+ * Real-boundary native host GPU verification for patron_vkd3d (vkd3d.patron)
  * over "vk.v1"'s borrowed Khronos Vulkan 1.4 bridge.
  *
- * Links STRICTLY against libblacksmith_host.dylib (zero libpatrons.a, zero
- * libbs_ingress.a, zero libbs_vulkan_icd.dylib), dynamically loads p_vkd3d.dylib
- * and p_vk.dylib in BOTH orders, verifies upgradeable "driver.d3d12" capability,
+ * Links STRICTLY against blacksmith.bsmith (zero libpatrons.a, zero
+ * libbs_ingress.a, zero blacksmith_vk_icd.bsmith), dynamically loads vkd3d.patron
+ * and vk.patron in BOTH orders, verifies upgradeable "driver.d3d12" capability,
  * fail-closed missing-runtime guards, honest Vulkan 1.3/1.4 + UAB limit probing,
  * DIP handoff executing real Vulkan 1.4 GPU work on the EXACT SAME bs_core_t,
  * refcounted re-borrow, and patrons.conf authority + -vkd3d disable.
@@ -333,7 +333,7 @@ static void test_suite_a_vkd3d_before_vk(const char *vkd3d_dylib, const char *vk
     int r12 = bs_host_resolve_capability(host, BS_CAP_DOMAIN_DRIVER, P_VKD3D_CAP_D3D12, &c12);
     CHECK(rc == BS_FORGE_OK && vkd3d_id == P_VKD3D_PATRON_ID && vkd3d != NULL &&
           r12 == BS_FORGE_OK && c12.service_ptr == vkd3d && c12.priority == BS_CAP_PRIO_BUILTIN,
-          "V1 loaded p_vkd3d.dylib first & published driver.d3d12 at PRIO_BUILTIN");
+          "V1 loaded vkd3d.patron first & published driver.d3d12 at PRIO_BUILTIN");
     if (!vkd3d) { bs_host_destroy(host); return; }
 
     p_vkd3d_status_t st;
@@ -348,7 +348,7 @@ static void test_suite_a_vkd3d_before_vk(const char *vkd3d_dylib, const char *vk
 
     uint32_t vk_id = 0u;
     int vkrc = bs_host_load_plugin(host, vk_dylib, &vk_id);
-    CHECK(vkrc == BS_FORGE_OK && vk_id != 0u, "V2 loaded p_vk.dylib second rc=%d id=%u", vkrc, vk_id);
+    CHECK(vkrc == BS_FORGE_OK && vk_id != 0u, "V2 loaded vk.patron second rc=%d id=%u", vkrc, vk_id);
 
     (void)vkd3d->get_status(vkd3d->ctx, &st);
     CHECK(st.vk_bridge_ready == 1u && st.vk_session_active == 0u &&
@@ -358,10 +358,12 @@ static void test_suite_a_vkd3d_before_vk(const char *vkd3d_dylib, const char *vk
           "V2b lazy vk.v1 probe live (api=0x%x exts=0x%x uab=%u dev=%s)",
           st.vk_api_version, st.vk_vkd3d_ext_mask, st.vk_max_uab_descs, st.vk_device_name);
 
+    (void)vkd3d->set_runtime_dir(vkd3d->ctx, "/tmp/bs_vkd3d_missing_runtime");
     void *d12 = NULL;
     int nr_12 = vkd3d->create_d3d12_device(vkd3d->ctx, NULL, NULL, &d12);
     void *gp0 = vkd3d->get_proc_addr(vkd3d->ctx, "D3D12CreateDevice");
     (void)vkd3d->get_status(vkd3d->ctx, &st);
+    (void)vkd3d->set_runtime_dir(vkd3d->ctx, NULL);
     CHECK(nr_12 == P_VKD3D_ERR_NO_RUNTIME && gp0 == NULL && st.vk_session_active == 0u,
           "V3 missing vkd3d-proton native runtime fails closed (NO_RUNTIME, 0 leaked VkInstance)");
 
@@ -489,23 +491,62 @@ static void test_suite_c_patrons_conf_authority(const char *vkd3d_dylib, const c
         hci.patrons_dir       = patrons_dir;
         bs_host_t *h2 = bs_host_create(&hci);
         CHECK(h2 != NULL &&
+              bs_host_is_patron_disabled(h2, "vkd3d.patron") == 1 &&
               bs_host_is_patron_disabled(h2, "p_vkd3d.dylib") == 1 &&
               bs_host_lookup_service(h2, "vk.v1") != NULL &&
               bs_host_lookup_service(h2, P_VKD3D_SERVICE_NAME) == NULL,
-              "V8d patrons.conf -vkd3d skips loading p_vkd3d.dylib from Patrons/ dir (vk.v1 loaded)");
+              "V8d patrons.conf -vkd3d skips loading vkd3d.patron from Patrons/ dir (vk.v1 loaded)");
         if (h2) bs_host_destroy(h2);
         (void)bs_os_unlink(conf2);
     }
 }
 
+static void test_suite_d_native_loader_smoke(const char *vkd3d_dylib, const char *vk_dylib,
+                                             const char *native_dir_or_null) {
+    bs_host_create_info_t hci;
+    (void)bs_mem_zero(NULL, &hci, sizeof(hci));
+    hci.size          = (uint32_t)sizeof(hci);
+    hci.abi_version   = BS_HOST_ABI_VERSION;
+    hci.width         = 64u;
+    hci.height        = 64u;
+    hci.window_mode   = BS_HOST_WINDOW_HEADLESS;
+    hci.async_workers = 2u;
+    bs_host_t *host = bs_host_create(&hci);
+    CHECK(host != NULL, "V9 bs_host_create for bundled libvkd3d_native zero-config smoke");
+    if (!host) return;
+
+    int rc_vk = bs_host_load_plugin(host, vk_dylib, NULL);
+    int rc_v3 = bs_host_load_plugin(host, vkd3d_dylib, NULL);
+    p_vkd3d_service_v1_t *vkd3d =
+        (p_vkd3d_service_v1_t *)bs_host_lookup_service(host, P_VKD3D_SERVICE_NAME);
+    CHECK(rc_vk == BS_FORGE_OK && rc_v3 == BS_FORGE_OK && vkd3d != NULL,
+          "V9b loaded vk.patron + vkd3d.patron for bundled native runtime");
+    if (vkd3d) {
+        int drc = (native_dir_or_null && native_dir_or_null[0])
+                      ? vkd3d->set_runtime_dir(vkd3d->ctx, native_dir_or_null)
+                      : P_VKD3D_OK;
+        void *p_create = vkd3d->get_proc_addr(vkd3d->ctx, "D3D12CreateDevice");
+        void *p_ser    = vkd3d->get_proc_addr(vkd3d->ctx, "D3D12SerializeRootSignature");
+        void *p_vkd3d  = vkd3d->get_proc_addr(vkd3d->ctx, "vkd3d_create_device");
+        p_vkd3d_status_t st;
+        (void)vkd3d->get_status(vkd3d->ctx, &st);
+        CHECK(drc == P_VKD3D_OK && p_create != NULL && p_ser != NULL && p_vkd3d != NULL &&
+              st.backend_loaded == 1u && st.vk_session_active == 1u,
+              "V9c auto-discovered bundled libvkd3d_native.dylib via Bellows DIP (loaded=%u active=%u)",
+              st.backend_loaded, st.vk_session_active);
+    }
+    bs_host_destroy(host);
+}
+
 int main(int argc, char **argv) {
     if (argc < 3 || !argv[1] || !argv[2]) {
-        fprintf(stderr, "Usage: %s <path/to/p_vkd3d.dylib> <path/to/p_vk.dylib> [patrons_dir]\n", argv[0]);
+        fprintf(stderr, "Usage: %s <path/to/vkd3d.patron> <path/to/vk.patron> [patrons_dir] [native_dir]\n", argv[0]);
         return 2;
     }
     test_suite_a_vkd3d_before_vk(argv[1], argv[2]);
     test_suite_b_vk_before_vkd3d_and_reborrow(argv[1], argv[2]);
     test_suite_c_patrons_conf_authority(argv[1], argv[2], (argc >= 4) ? argv[3] : NULL);
+    test_suite_d_native_loader_smoke(argv[1], argv[2], (argc >= 5) ? argv[4] : NULL);
     printf("P_VKD3D_GPU: fails=%d\n", g_fails);
     return (g_fails == 0) ? 0 : 1;
 }

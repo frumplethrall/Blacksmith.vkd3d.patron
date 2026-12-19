@@ -25,8 +25,11 @@ extern "C" {
 #define P_VKD3D_PATRON_ID          97u
 #define P_VKD3D_SERVICE_NAME       "vkd3d.v1"
 #define P_VKD3D_CAP_D3D12          "driver.d3d12"
+#define P_VKD3D_GUEST_RPC_CAP      "guest.rpc.d3d12"
 #define P_VKD3D_ABI_V1             1u
 #define P_VKD3D_NATIVE_BACKEND_SYM "bs_vkd3d_native_get_backend_v1"
+
+struct bs_temper_profile;
 
 enum p_vkd3d_status_code {
     P_VKD3D_OK             =  0,
@@ -84,6 +87,20 @@ typedef struct p_vkd3d_d3d12_desc {
     void    *adapter_or_null;   /* IUnknown * / IDXGIAdapter * */
 } p_vkd3d_d3d12_desc_t;
 
+/* Opaque D3D12 swapchain handle owned by the active vkd3d backend. */
+typedef struct p_vkd3d_swapchain p_vkd3d_swapchain_t;
+
+/* Pure-C23 D3D12 swapchain creation descriptor (zero DXGI/Vulkan headers). */
+typedef struct p_vkd3d_swapchain_desc {
+    uint32_t size;
+    uint32_t width;
+    uint32_t height;
+    uint32_t buffer_count;  /* 2..16, default 3 */
+    uint32_t dxgi_format;   /* DXGI_FORMAT, default 87 (B8G8R8A8_UNORM) */
+    uint32_t flags;         /* DXGI_SWAP_CHAIN_FLAG_* */
+    void    *command_queue; /* ID3D12CommandQueue * */
+} p_vkd3d_swapchain_desc_t;
+
 /* Read-only status & telemetry snapshot for "vkd3d.v1". */
 typedef struct p_vkd3d_status {
     uint32_t vk_bridge_ready;
@@ -103,12 +120,25 @@ typedef struct p_vkd3d_backend_v1 {
     uint32_t abi_version; /* P_VKD3D_ABI_V1 */
     void    *ctx;
 
-    int   (*bind_vk_env)(void *ctx, const p_vkd3d_vk_env_v1_t *env);
-    void  (*unbind_vk_env)(void *ctx);
-    void *(*get_proc_addr)(void *ctx, const char *sym_name);
-    int   (*create_d3d12_device)(void *ctx, const p_vkd3d_d3d12_desc_t *desc,
-                                 const void *riid, void **out_device);
-    void  (*shutdown)(void *ctx);
+    int      (*bind_vk_env)(void *ctx, const p_vkd3d_vk_env_v1_t *env);
+    void     (*unbind_vk_env)(void *ctx);
+    void    *(*get_proc_addr)(void *ctx, const char *sym_name);
+    int      (*create_d3d12_device)(void *ctx, const p_vkd3d_d3d12_desc_t *desc,
+                                    const void *riid, void **out_device);
+    void     (*shutdown)(void *ctx);
+    int      (*create_swapchain)(void *ctx, const p_vkd3d_swapchain_desc_t *desc,
+                                 p_vkd3d_swapchain_t **out_sc);
+    void     (*destroy_swapchain)(void *ctx, p_vkd3d_swapchain_t *sc);
+    int      (*swapchain_get_backbuffer)(void *ctx, p_vkd3d_swapchain_t *sc, uint32_t index,
+                                         const void *riid, void **out_resource);
+    uint32_t (*swapchain_get_current_index)(void *ctx, const p_vkd3d_swapchain_t *sc);
+    int      (*swapchain_present)(void *ctx, p_vkd3d_swapchain_t *sc,
+                                  uint32_t sync_interval, uint32_t flags);
+    int      (*swapchain_resize)(void *ctx, p_vkd3d_swapchain_t *sc, uint32_t width, uint32_t height,
+                                 uint32_t buffer_count, uint32_t dxgi_format);
+    /* Optional v1 extension fields (checked via size + non-NULL): */
+    void     (*set_temper)(void *ctx, const struct bs_temper_profile *profile);
+    int      (*get_wine_ops)(void *ctx, void *out_ops, uint32_t ops_size, void **out_user_ctx);
 } p_vkd3d_backend_v1_t;
 
 typedef const p_vkd3d_backend_v1_t *(*p_vkd3d_get_native_backend_fn_t)(void);
@@ -119,14 +149,24 @@ typedef struct p_vkd3d_service_v1 {
     uint32_t abi_version; /* P_VKD3D_ABI_V1 */
     void    *ctx;
 
-    int   (*get_status)(const void *ctx, p_vkd3d_status_t *out);
-    int   (*acquire_vk_env)(void *ctx, p_vkd3d_vk_env_v1_t *out);
-    int   (*release_vk_env)(void *ctx);
-    void *(*get_proc_addr)(void *ctx, const char *sym_name);
-    int   (*create_d3d12_device)(void *ctx, const p_vkd3d_d3d12_desc_t *desc,
-                                 const void *riid, void **out_device);
-    int   (*set_backend)(void *ctx, const p_vkd3d_backend_v1_t *backend_or_null);
-    int   (*set_runtime_dir)(void *ctx, const char *dir_path_or_null);
+    int      (*get_status)(const void *ctx, p_vkd3d_status_t *out);
+    int      (*acquire_vk_env)(void *ctx, p_vkd3d_vk_env_v1_t *out);
+    int      (*release_vk_env)(void *ctx);
+    void    *(*get_proc_addr)(void *ctx, const char *sym_name);
+    int      (*create_d3d12_device)(void *ctx, const p_vkd3d_d3d12_desc_t *desc,
+                                    const void *riid, void **out_device);
+    int      (*set_backend)(void *ctx, const p_vkd3d_backend_v1_t *backend_or_null);
+    int      (*set_runtime_dir)(void *ctx, const char *dir_path_or_null);
+    int      (*create_swapchain)(void *ctx, const p_vkd3d_swapchain_desc_t *desc,
+                                 p_vkd3d_swapchain_t **out_sc);
+    void     (*destroy_swapchain)(void *ctx, p_vkd3d_swapchain_t *sc);
+    int      (*swapchain_get_backbuffer)(void *ctx, p_vkd3d_swapchain_t *sc, uint32_t index,
+                                         const void *riid, void **out_resource);
+    uint32_t (*swapchain_get_current_index)(void *ctx, const p_vkd3d_swapchain_t *sc);
+    int      (*swapchain_present)(void *ctx, p_vkd3d_swapchain_t *sc,
+                                  uint32_t sync_interval, uint32_t flags);
+    int      (*swapchain_resize)(void *ctx, p_vkd3d_swapchain_t *sc, uint32_t width, uint32_t height,
+                                 uint32_t buffer_count, uint32_t dxgi_format);
 } p_vkd3d_service_v1_t;
 
 /* Tier-1 Forge Patron entry point. */

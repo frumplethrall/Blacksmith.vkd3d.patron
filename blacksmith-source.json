@@ -1,0 +1,29 @@
+{
+  "schema": "blacksmith.source.v1",
+  "kind": "patron",
+  "id": "vkd3d",
+  "name": "VKD3D-Proton (D3D12 over Vulkan)",
+  "description": "Runs Direct3D 12 Windows games on top of Blacksmith's Vulkan 1.4 Patron using VKD3D-Proton with a bundled ARM64EC/x64 d3d12.dll bridge.",
+  "owner": "frumplethrall",
+  "repo": "frumplethrall/Blacksmith.vkd3d.patron",
+  "homepage": "https://github.com/frumplethrall/Blacksmith.vkd3d.patron",
+  "version": "0.1.1.0",
+  "abi_gen": 4,
+  "min_sdk_version": "0.4.0.0",
+  "provides": [
+    "driver.d3d12",
+    "guest.rpc.d3d12"
+  ],
+  "requires": [
+    "driver.vk"
+  ],
+  "assets": [
+    {
+      "role": "patron",
+      "filename": "vkd3d.patron.zip",
+      "url": "https://github.com/frumplethrall/Blacksmith.vkd3d.patron/releases/latest/download/vkd3d.patron.zip",
+      "sha256": "",
+      "bytes": 0
+    }
+  ]
+}
