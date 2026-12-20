@@ -21,42 +21,6 @@
 #define MOUSEEVENTF_MOVE_NOCOALESCE 0x2000u
 #endif
 
-/* Exact ingress op numbers & fixed-width PODs matching bs_shopkeep_ingress.h. */
-enum pe_disp_ingress_op {
-    PE_DISP_OP_SURFACE   = 20u,
-    PE_DISP_OP_SWAPCHAIN = 21u,
-    PE_DISP_OP_PRESENT   = 22u,
-    PE_DISP_OP_WAIT_CMDS = 27u,
-    PE_DISP_OP_WAKE      = 28u,
-};
-
-typedef struct pe_disp_arg_surface {
-    uint32_t hwnd;
-    uint32_t facts;
-} pe_disp_arg_surface_t;
-_Static_assert(sizeof(pe_disp_arg_surface_t) == 8u, "pe_disp_arg_surface_t ABI size");
-
-typedef struct pe_disp_arg_swapchain {
-    uint32_t width;
-    uint32_t height;
-} pe_disp_arg_swapchain_t;
-_Static_assert(sizeof(pe_disp_arg_swapchain_t) == 8u, "pe_disp_arg_swapchain_t ABI size");
-
-typedef struct pe_disp_arg_present {
-    uint32_t sdl_relative;
-    uint32_t reserved;
-} pe_disp_arg_present_t;
-_Static_assert(sizeof(pe_disp_arg_present_t) == 8u, "pe_disp_arg_present_t ABI size");
-
-typedef struct pe_disp_arg_wait {
-    uint64_t out_cmds_ptr;
-    uint32_t max_cmds;
-    uint32_t timeout_ms;
-    uint32_t out_count;
-    uint32_t reserved;
-} pe_disp_arg_wait_t;
-_Static_assert(sizeof(pe_disp_arg_wait_t) == 24u, "pe_disp_arg_wait_t ABI size");
-
 /* Dynamic user32.dll / SDL2.dll function pointers (zero static user32 imports). */
 typedef BOOL  (WINAPI *pfn_enum_windows_t)(WNDENUMPROC proc, LPARAM lp);
 typedef DWORD (WINAPI *pfn_get_win_tid_pid_t)(HWND hwnd, LPDWORD out_pid);
@@ -92,7 +56,7 @@ typedef struct pe_u32_fallback {
 } pe_u32_fallback_t;
 
 struct d3d12_pe_disp {
-    bs_wpb_c2_dispatch_fn_t p_dispatch;
+    bs_wpb_ingress_dispatch_fn_t p_dispatch;
     pfn_sdl_get_rel_mouse_t p_sdl_rel;
     HWND                    hwnd;
     uint32_t                width;
@@ -387,12 +351,12 @@ static DWORD WINAPI disp_wait_thread_main(LPVOID arg) {
 
     bs_display_cmd_t cmds[64];
     while (InterlockedCompareExchange(&d->stop, 0, 0) == 0) {
-        pe_disp_arg_wait_t dw;
+        bs_ingress_disp_wait_t dw;
         bs_wine_patron_zero(&dw, sizeof(dw));
         dw.out_cmds_ptr = (uint64_t)(uintptr_t)cmds;
         dw.max_cmds     = 64u;
         dw.timeout_ms   = 0xFFFFFFFFu;
-        int rc = d->p_dispatch(PE_DISP_OP_WAIT_CMDS, &dw);
+        int rc = d->p_dispatch(BS_INGRESS_OP_DISP_WAIT_CMDS, &dw);
         if (rc != BS_WPB_OK) break;
         if (dw.out_count > 0u) {
             uint32_t cnt = (dw.out_count <= 64u) ? dw.out_count : 64u;
@@ -417,15 +381,15 @@ static void disp_attach_hwnd(d3d12_pe_disp_t *d, HWND hwnd) {
             sdl, "SDL_GetRelativeMouseMode");
     }
 
-    pe_disp_arg_surface_t sa;
+    bs_ingress_disp_surface_t sa;
     sa.hwnd  = (uint32_t)(uintptr_t)hwnd;
     sa.facts = facts;
-    (void)d->p_dispatch(PE_DISP_OP_SURFACE, &sa);
+    (void)d->p_dispatch(BS_INGRESS_OP_DISP_SURFACE, &sa);
 
-    pe_disp_arg_swapchain_t sc;
+    bs_ingress_disp_swapchain_t sc;
     sc.width  = d->width;
     sc.height = d->height;
-    (void)d->p_dispatch(PE_DISP_OP_SWAPCHAIN, &sc);
+    (void)d->p_dispatch(BS_INGRESS_OP_DISP_SWAPCHAIN, &sc);
 
     d->attached = 1;
     if (!d->wait_thread) {
@@ -435,14 +399,14 @@ static void disp_attach_hwnd(d3d12_pe_disp_t *d, HWND hwnd) {
 }
 
 static void disp_upgrade_ingress_windowed(HMODULE h_ing, HWND hwnd, uint32_t w, uint32_t h) {
-    bs_wpb_c2_start_fn_t p_start =
-        (bs_wpb_c2_start_fn_t)(void *)GetProcAddress(h_ing, "bs_c2_start");
+    bs_wpb_ingress_start_fn_t p_start =
+        (bs_wpb_ingress_start_fn_t)(void *)GetProcAddress(h_ing, BS_INGRESS_PE_SYM_START);
     if (!p_start) return;
 
     bs_wpb_start_args_t sa;
     bs_wine_patron_zero(&sa, sizeof(sa));
     sa.abi_version   = BS_WPB_INGRESS_ABI_V1;
-    sa.windowed      = 1u; /* BS_INGRESS_WINDOW_FULL */
+    sa.windowed      = BS_INGRESS_WINDOW_FULL;
     sa.width         = w ? w : 1280u;
     sa.height        = h ? h : 720u;
     sa.async_workers = 2u;
@@ -463,14 +427,14 @@ d3d12_pe_disp_t *d3d12_pe_display_create(HWND hwnd_or_null, uint32_t w, uint32_t
 
     HWND hwnd = hwnd_or_null ? hwnd_or_null : disp_find_process_hwnd(w, h);
 
-    HMODULE h_ing = GetModuleHandleA("bs_forge_ingress.dll");
-    if (!h_ing) h_ing = LoadLibraryA("bs_forge_ingress.dll");
+    HMODULE h_ing = GetModuleHandleA(BS_INGRESS_PE_DLL_NAME);
+    if (!h_ing) h_ing = LoadLibraryA(BS_INGRESS_PE_DLL_NAME);
     if (!h_ing) return d;
 
     if (!d->headless) {
         disp_upgrade_ingress_windowed(h_ing, hwnd, d->width, d->height);
     }
-    d->p_dispatch = (bs_wpb_c2_dispatch_fn_t)(void *)GetProcAddress(h_ing, "bs_c2_dispatch");
+    d->p_dispatch = (bs_wpb_ingress_dispatch_fn_t)(void *)GetProcAddress(h_ing, BS_INGRESS_PE_SYM_DISPATCH);
     if (!d->p_dispatch) return d;
 
     if (hwnd) {
@@ -492,10 +456,10 @@ void d3d12_pe_display_resize(d3d12_pe_disp_t *d, uint32_t w, uint32_t h) {
         if (hwnd) disp_attach_hwnd(d, hwnd);
         return;
     }
-    pe_disp_arg_swapchain_t sc;
+    bs_ingress_disp_swapchain_t sc;
     sc.width  = d->width;
     sc.height = d->height;
-    (void)d->p_dispatch(PE_DISP_OP_SWAPCHAIN, &sc);
+    (void)d->p_dispatch(BS_INGRESS_OP_DISP_SWAPCHAIN, &sc);
 }
 
 void d3d12_pe_display_present(d3d12_pe_disp_t *d) {
@@ -505,17 +469,17 @@ void d3d12_pe_display_present(d3d12_pe_disp_t *d) {
         if (!hwnd) return;
         disp_attach_hwnd(d, hwnd);
     }
-    pe_disp_arg_present_t pa;
+    bs_ingress_disp_present_t pa;
     pa.sdl_relative = d->p_sdl_rel ? (uint32_t)d->p_sdl_rel() : BS_DISPLAY_SDL_REL_UNKNOWN;
     pa.reserved     = 0u;
-    (void)d->p_dispatch(PE_DISP_OP_PRESENT, &pa);
+    (void)d->p_dispatch(BS_INGRESS_OP_DISP_PRESENT, &pa);
 }
 
 void d3d12_pe_display_destroy(d3d12_pe_disp_t *d) {
     if (!d) return;
     (void)InterlockedExchange(&d->stop, 1);
     if (d->wait_thread) {
-        if (d->p_dispatch) (void)d->p_dispatch(PE_DISP_OP_WAKE, NULL);
+        if (d->p_dispatch) (void)d->p_dispatch(BS_INGRESS_OP_DISP_WAKE, NULL);
         DWORD wr = WaitForSingleObject(d->wait_thread, 2000u);
         CloseHandle(d->wait_thread);
         d->wait_thread = NULL;

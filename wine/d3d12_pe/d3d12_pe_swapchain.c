@@ -5,7 +5,7 @@
  *   2. IDXGIVkSwapChainFactory   (DXVK dxgi.dll -> IDXGIVkSwapChain2)
  *
  * Promotes Blacksmith's running bs_forge_ingress runtime from headless to
- * BS_INGRESS_WINDOW_FULL via bs_c2_start(&sa) (unless BLACKSMITH_HEADLESS=1)
+ * BS_INGRESS_WINDOW_FULL via BS_INGRESS_PE_SYM_START (unless BLACKSMITH_HEADLESS=1)
  * before creating the swapchain through bs-patron-winegen's Vkd3dRpcSwapChain*.
  * ZERO CRT memory/heap relocations, ZERO static user32.dll imports.
  */
