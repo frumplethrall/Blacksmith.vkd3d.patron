@@ -18,6 +18,7 @@
 #include <d3d12.h>
 #include <dxgi1_4.h>
 
+#include "bs_abi_ingress_wire.h"
 #include "p_vkd3d_rpc_pod.h"
 
 #include "d3d12_tri_ps_dxil.h"
@@ -34,15 +35,6 @@ static int  g_fails = 0;
 static BOOL g_quit  = FALSE;
 static UINT g_key_a_downs = 0u;
 static UINT g_lbtn_downs  = 0u;
-
-typedef int (*pfn_bs_c2_dispatch_t)(uint32_t op, void *args);
-
-typedef struct test_disp_input {
-    uint32_t event_type;
-    uint32_t code;
-    int32_t  x;
-    int32_t  y;
-} test_disp_input_t;
 
 #define CHECK(cond, ...)                                                       \
     do {                                                                       \
@@ -446,18 +438,18 @@ int main(int argc, char **argv) {
                 break;
             }
             if (presented == 4u) {
-                HMODULE h_ing = GetModuleHandleA("bs_forge_ingress.dll");
-                pfn_bs_c2_dispatch_t p_disp =
-                    h_ing ? (pfn_bs_c2_dispatch_t)(void *)GetProcAddress(h_ing, "bs_c2_dispatch") : NULL;
+                HMODULE h_ing = GetModuleHandleA(BS_INGRESS_PE_DLL_NAME);
+                bs_ingress_pe_dispatch_fn_t p_disp =
+                    h_ing ? (bs_ingress_pe_dispatch_fn_t)(void *)GetProcAddress(h_ing, BS_INGRESS_PE_SYM_DISPATCH) : NULL;
                 if (p_disp) {
-                    test_disp_input_t kd = { 1u, 0x00u, 0, 'a' }; /* BS_INPUT_EVENT_KEYDOWN 'A' */
-                    test_disp_input_t ku = { 2u, 0x00u, 0, 0 };   /* BS_INPUT_EVENT_KEYUP 'A' */
-                    test_disp_input_t md = { 4u, 0u | (1u << 8), 120, 120 }; /* MOUSEDOWN LMB */
-                    test_disp_input_t mu = { 5u, 0u, 120, 120 };  /* MOUSEUP LMB */
-                    (void)p_disp(29u, &kd);
-                    (void)p_disp(29u, &ku);
-                    (void)p_disp(29u, &md);
-                    (void)p_disp(29u, &mu);
+                    bs_ingress_disp_input_t kd = { 1u, 0x00u, 0, 'a' }; /* BS_INPUT_EVENT_KEYDOWN 'A' */
+                    bs_ingress_disp_input_t ku = { 2u, 0x00u, 0, 0 };   /* BS_INPUT_EVENT_KEYUP 'A' */
+                    bs_ingress_disp_input_t md = { 4u, 0u | (1u << 8), 120, 120 }; /* MOUSEDOWN LMB */
+                    bs_ingress_disp_input_t mu = { 5u, 0u, 120, 120 };  /* MOUSEUP LMB */
+                    (void)p_disp(BS_INGRESS_OP_DISP_INJECT_INPUT, &kd);
+                    (void)p_disp(BS_INGRESS_OP_DISP_INJECT_INPUT, &ku);
+                    (void)p_disp(BS_INGRESS_OP_DISP_INJECT_INPUT, &md);
+                    (void)p_disp(BS_INGRESS_OP_DISP_INJECT_INPUT, &mu);
                 }
             }
             presented++;

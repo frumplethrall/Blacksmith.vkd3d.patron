@@ -308,7 +308,7 @@ $(WIN32_HEADLESS_EXE): tests/win32/test_d3d12_headless.c include/p_vkd3d_rpc_pod
 
 $(WIN32_WINDOW_EXE): tests/win32/test_d3d12_window.c include/p_vkd3d_rpc_pod.h $(TRI_VS_DXIL) $(TRI_PS_DXIL) | $(BUILD)
 	@mkdir -p $(dir $@)
-	"$(BS_PE_X64_CC)" -O2 -std=c23 -Wall -Wextra -Werror -Iinclude -I$(GEN) $< -lgdi32 -luser32 -o $@
+	"$(BS_PE_X64_CC)" -O2 -std=c23 -Wall -Wextra -Werror -I"$(BS_SDK_INCDIR)" -Iinclude -I$(GEN) $< -lgdi32 -luser32 -o $@
 
 test-wine-headless: all $(WIN32_HEADLESS_EXE)
 	@test -d "$(VK_PATRON)" || { echo "[SKIP] vk.patron not found at $(VK_PATRON)"; exit 0; }
