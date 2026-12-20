@@ -28,7 +28,7 @@
 #include <string.h>
 
 #ifndef P_PATRON_VERSION_STR
-#define P_PATRON_VERSION_STR "0.1.1.0"
+#define P_PATRON_VERSION_STR "0.1.1.1"
 #endif
 
 enum {
