@@ -23,6 +23,7 @@ void              p_vkd3d_loader_destroy(p_vkd3d_loader_t *l);
 
 int   p_vkd3d_loader_set_backend(p_vkd3d_loader_t *l, const p_vkd3d_backend_v1_t *backend_or_null);
 int   p_vkd3d_loader_set_runtime_dir(p_vkd3d_loader_t *l, const char *dir_path_or_null);
+int   p_vkd3d_loader_has_runtime(p_vkd3d_loader_t *l);
 int   p_vkd3d_loader_ensure_ready(p_vkd3d_loader_t *l, const p_vkd3d_vk_env_v1_t *env);
 void  p_vkd3d_loader_unbind(p_vkd3d_loader_t *l);
 

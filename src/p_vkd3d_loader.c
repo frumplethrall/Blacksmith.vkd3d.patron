@@ -44,6 +44,14 @@ static const char *const kDefaultDirs[4] = {
     "/Applications/Blacksmith.app/Contents/Resources/runtime/vkd3d",
 };
 
+static const struct {
+    bs_config_dir_kind_t kind;
+    const char          *sub;
+} kCfgSub[2] = {
+    { BS_CONFIG_DIR_PATRONS, "vkd3d.patron/Contents/Frameworks" },
+    { BS_CONFIG_DIR_FORGE,   "vkd3d"                            },
+};
+
 enum vkd3d_loader_kind {
     VKD3D_LDR_NONE     = 0u,
     VKD3D_LDR_INJECTED = 1u,
@@ -152,6 +160,24 @@ static int ldr_try_direct_dir(p_vkd3d_loader_t *l, const char *dir) {
     return 0;
 }
 
+static int ldr_dir_has_runtime(const char *dir) {
+    if (!dir || !dir[0]) return 0;
+    char path[640];
+    for (uint32_t u = 0u; u < 2u; u++) {
+        if (ldr_join_path(path, sizeof(path), dir, kUnifiedNames[u]) &&
+            bs_os_path_exists(path)) {
+            return 1;
+        }
+    }
+    for (uint32_t i = 0u; i < 2u; i++) {
+        if (ldr_join_path(path, sizeof(path), dir, kDirectNames[i]) &&
+            bs_os_path_exists(path)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static int ldr_try_dir_locked(p_vkd3d_loader_t *l, const char *dir) {
     if (!dir || !dir[0]) return 0;
     char path[640];
@@ -175,10 +201,6 @@ static int ldr_discover_locked(p_vkd3d_loader_t *l) {
     if (env_dir && env_dir[0] && ldr_try_dir_locked(l, env_dir)) return 1;
 
     if (l->config_svc && l->config_svc->vt && l->config_svc->vt->get_dir) {
-        static const struct { bs_config_dir_kind_t kind; const char *sub; } kCfgSub[2] = {
-            { BS_CONFIG_DIR_PATRONS, "vkd3d.patron/Contents/Frameworks" },
-            { BS_CONFIG_DIR_FORGE,   "vkd3d"                            },
-        };
         char cand[640];
         for (size_t i = 0u; i < 2u; i++) {
             const char *base = l->config_svc->vt->get_dir(l->config_svc->ctx, kCfgSub[i].kind);
@@ -282,6 +304,46 @@ int p_vkd3d_loader_set_runtime_dir(p_vkd3d_loader_t *l, const char *dir_path_or_
     }
     bs_lock_unlock(&l->lock);
     return P_VKD3D_OK;
+}
+
+int p_vkd3d_loader_has_runtime(p_vkd3d_loader_t *l) {
+    if (!l) return 0;
+    char runtime_dir[sizeof(l->runtime_dir)];
+    const bs_forge_config_service_v1_t *cfg = NULL;
+
+    bs_lock_lock(&l->lock);
+    if (l->kind != VKD3D_LDR_NONE) {
+        bs_lock_unlock(&l->lock);
+        return 1;
+    }
+    (void)bs_mem_copy(NULL, runtime_dir, sizeof(runtime_dir), l->runtime_dir, sizeof(l->runtime_dir));
+    cfg = l->config_svc;
+    bs_lock_unlock(&l->lock);
+
+    if (runtime_dir[0]) return ldr_dir_has_runtime(runtime_dir);
+
+    const char *env_lib = bs_forge_env_path("BLACKSMITH_VKD3D_NATIVE_LIB");
+    if (env_lib && env_lib[0] && bs_os_path_exists(env_lib)) return 1;
+
+    const char *env_dir = bs_forge_env_path("BLACKSMITH_VKD3D_DIR");
+    if (env_dir && env_dir[0] && ldr_dir_has_runtime(env_dir)) return 1;
+
+    if (cfg && cfg->vt && cfg->vt->get_dir) {
+        char cand[640];
+        for (size_t i = 0u; i < 2u; i++) {
+            const char *base = cfg->vt->get_dir(cfg->ctx, kCfgSub[i].kind);
+            if (base && base[0] && ldr_join_path(cand, sizeof(cand), base, kCfgSub[i].sub) &&
+                ldr_dir_has_runtime(cand)) {
+                return 1;
+            }
+        }
+    }
+
+    const size_t n = sizeof(kDefaultDirs) / sizeof(kDefaultDirs[0]);
+    for (size_t i = 0u; i < n; i++) {
+        if (ldr_dir_has_runtime(kDefaultDirs[i])) return 1;
+    }
+    return 0;
 }
 
 int p_vkd3d_loader_ensure_ready(p_vkd3d_loader_t *l, const p_vkd3d_vk_env_v1_t *env) {
