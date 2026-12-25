@@ -141,7 +141,7 @@ $(BUNDLE_BIN): $(OBJS) $(ENTRY_OBJ) $(BS_SDK_HOST_LIB_MK) $(WINE_PE_DLLS) $(WINE
 	$(BS_CC) $(BS_PATRON_LDFLAGS) -o $(OBJ)/$(PATRON_NAME).bin $(OBJS) $(ENTRY_OBJ) "$(BS_SDK_HOST_LIB)"
 	"$(BS_SDK_PACK)" --name "$(PATRON_NAME)" --bin "$(OBJ)/$(PATRON_NAME).bin" --out "$(BUNDLE)" \
 		--title "$(PATRON_TITLE)" --version "$(PATRON_VERSION)" \
-		--min-sdk "$(BS_SDK_VERSION)" \
+		--min-sdk "$(BS_PATRON_MIN_SDK)" \
 		--provides "$(PATRON_PROVIDES)" --requires "$(PATRON_REQUIRES)" \
 		$(if $(WINE_PE_DLLS),--wine-dir "$(BUILD)/wine" --wine-conf "$(WINE_GEN_MANIFEST)")
 	@rm -f "$(OBJ)/$(PATRON_NAME).bin"
@@ -159,7 +159,7 @@ audit: all
 	@test -f $(BUNDLE)/Contents/Info.plist || { echo "[FAIL] missing Info.plist"; exit 1; }
 	@test -f $(BUNDLE)/Contents/Resources/manifest.conf || { echo "[FAIL] missing manifest.conf"; exit 1; }
 	@grep -qx 'version = $(PATRON_VERSION)' $(BUNDLE)/Contents/Resources/manifest.conf || { echo "[FAIL] manifest version != $(PATRON_VERSION)"; exit 1; }
-	@grep -qx 'min_sdk_version = $(BS_SDK_VERSION)' $(BUNDLE)/Contents/Resources/manifest.conf || { echo "[FAIL] manifest min_sdk_version != $(BS_SDK_VERSION)"; exit 1; }
+	@grep -qx 'min_sdk_version = $(BS_PATRON_MIN_SDK)' $(BUNDLE)/Contents/Resources/manifest.conf || { echo "[FAIL] manifest min_sdk_version != $(BS_PATRON_MIN_SDK)"; exit 1; }
 	@[ "$$(plutil -extract BSFullVersion raw $(BUNDLE)/Contents/Info.plist 2>/dev/null)" = "$(PATRON_VERSION)" ] || { echo "[FAIL] Info.plist BSFullVersion != $(PATRON_VERSION)"; exit 1; }
 	@bad_res=$$(find $(BUNDLE)/Contents/Resources -name '*.dylib' -o -name '*.so' || true); \
 	  [ -z "$$bad_res" ] || { echo "[FAIL] TN2206 violation: Mach-O binary in Contents/Resources: $$bad_res"; exit 1; }
@@ -223,7 +223,7 @@ audit: all
 	  grep -qE '^wine_dlls[[:space:]]*=.*d3d12\.dll' $(BUNDLE)/Contents/Resources/manifest.conf || { echo "[FAIL] manifest missing wine_dlls = d3d12.dll"; exit 1; }; \
 	  grep -qE '^wine_override[[:space:]]*=[[:space:]]*native' $(BUNDLE)/Contents/Resources/manifest.conf || { echo "[FAIL] manifest missing wine_override = native"; exit 1; }; \
 	fi
-	@python3 "$(BS_SDK_SOURCE_AUDIT)" --check-source blacksmith-source.json --patron-manifest "$(BUNDLE)/Contents/Resources/manifest.conf"
+	@python3 "$(BS_SDK_SOURCE_AUDIT)" --check-source blacksmith-source.json --patron-manifest "$(BUNDLE)/Contents/Resources/manifest.conf" --version-header "$(BS_SDK_INCDIR)/bs_abi_version.h"
 	@echo "[PASS] $(PATRON_NAME).patron self-contained SDK audit clean (MH_BUNDLE + TN2206 Frameworks/libvkd3d_native.dylib + ARM64EC/x64 wine/d3d12.dll, 1+1 exports, 0 frameworks, 0 globals, 0 CRT relocs, source manifest & deep codesign OK)"
 
 $(VKD3D_MESON_DIR)/build.ninja: $(VKD3D_UPSTREAM_SRC)/meson.build | $(BUILD)
