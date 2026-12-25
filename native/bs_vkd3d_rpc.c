@@ -17,11 +17,12 @@
 #define RPC_HANDLE_SLOT_MASK 0xFFFFFFFFull
 
 typedef struct rpc_obj_slot {
-    void    *obj;
-    uint32_t gen;
-    uint32_t kind;
-    uint32_t next_free;
-    uint32_t in_use;
+    void                *obj;
+    bs_vkd3d_cl_stage_t *cl_stage;
+    uint32_t             gen;
+    uint32_t             kind;
+    uint32_t             next_free;
+    uint32_t             in_use;
 } rpc_obj_slot_t;
 
 struct bs_vkd3d_rpc {
@@ -106,21 +107,54 @@ void *bs_vkd3d_rpc_native_ctx(const bs_vkd3d_rpc_t *rpc) {
 
 uint64_t bs_vkd3d_rpc_handle_alloc(bs_vkd3d_rpc_t *rpc, uint32_t kind, void *obj) {
     if (!rpc || !obj || kind == BS_VKD3D_OBJ_NONE || kind >= BS_VKD3D_OBJ_KIND_COUNT) return 0ull;
+    bs_vkd3d_cl_stage_t *stage = NULL;
+    if (kind == BS_VKD3D_OBJ_CMDLIST) {
+        stage = bs_vkd3d_cl_stage_create();
+        if (!stage) return 0ull;
+    }
     pthread_rwlock_wrlock(&rpc->tbl_lock);
     if (rpc->free_head == 0u && !rpc_grow_locked(rpc)) {
         pthread_rwlock_unlock(&rpc->tbl_lock);
+        bs_vkd3d_cl_stage_unref(stage);
         return 0ull;
     }
     uint32_t idx = rpc->free_head;
     rpc_obj_slot_t *s = &rpc->slots[idx];
     rpc->free_head = s->next_free;
-    s->obj    = obj;
-    s->kind   = kind;
-    s->in_use = 1u;
+    s->obj      = obj;
+    s->cl_stage = stage;
+    s->kind     = kind;
+    s->in_use   = 1u;
     if (s->gen == 0u) s->gen = 1u;
     uint64_t h = pack_handle(idx, s->gen, kind);
     pthread_rwlock_unlock(&rpc->tbl_lock);
     return h;
+}
+
+bs_vkd3d_cl_stage_t *bs_vkd3d_rpc_cl_stage_acquire(bs_vkd3d_rpc_t *rpc, uint64_t handle,
+                                                   void **out_cl) {
+    if (out_cl) *out_cl = NULL;
+    if (!rpc || handle == 0ull) return NULL;
+    uint32_t slot  = (uint32_t)(handle & RPC_HANDLE_SLOT_MASK);
+    uint32_t gen   = (uint32_t)((handle >> RPC_HANDLE_GEN_SH) & RPC_HANDLE_GEN_MASK);
+    uint32_t hkind = (uint32_t)(handle >> RPC_HANDLE_KIND_SH);
+    if (slot == 0u || hkind != BS_VKD3D_OBJ_CMDLIST) return NULL;
+
+    bs_vkd3d_cl_stage_t *stage = NULL;
+    void *obj = NULL;
+    pthread_rwlock_rdlock(&rpc->tbl_lock);
+    if (slot < rpc->cap) {
+        const rpc_obj_slot_t *s = &rpc->slots[slot];
+        if (s->in_use && s->gen == gen && s->kind == BS_VKD3D_OBJ_CMDLIST && s->obj && s->cl_stage) {
+            obj   = s->obj;
+            stage = s->cl_stage;
+            IUnknown_AddRef((IUnknown *)obj);
+            bs_vkd3d_cl_stage_addref(stage);
+        }
+    }
+    pthread_rwlock_unlock(&rpc->tbl_lock);
+    if (out_cl) *out_cl = obj;
+    return stage;
 }
 
 void *bs_vkd3d_rpc_handle_acquire(bs_vkd3d_rpc_t *rpc, uint64_t handle, uint32_t kind) {
@@ -187,14 +221,17 @@ int bs_vkd3d_rpc_handle_release(bs_vkd3d_rpc_t *rpc, uint64_t handle) {
     if (slot == 0u) return 0;
 
     void *obj = NULL;
+    bs_vkd3d_cl_stage_t *stage = NULL;
     uint32_t kind = BS_VKD3D_OBJ_NONE;
     pthread_rwlock_wrlock(&rpc->tbl_lock);
     if (slot < rpc->cap) {
         rpc_obj_slot_t *s = &rpc->slots[slot];
         if (s->in_use && s->gen == gen && s->kind == hkind) {
             obj            = s->obj;
+            stage          = s->cl_stage;
             kind           = s->kind;
             s->obj         = NULL;
+            s->cl_stage    = NULL;
             s->kind        = BS_VKD3D_OBJ_NONE;
             s->in_use      = 0u;
             s->gen         = bump_gen(s->gen);
@@ -204,6 +241,7 @@ int bs_vkd3d_rpc_handle_release(bs_vkd3d_rpc_t *rpc, uint64_t handle) {
     }
     pthread_rwlock_unlock(&rpc->tbl_lock);
 
+    if (stage) bs_vkd3d_cl_stage_unref(stage);
     if (!obj) return 0;
     if (kind == BS_VKD3D_OBJ_SWAPCHAIN) {
         bs_vkd3d_rpc_sc_unref(rpc, (bs_vkd3d_rpc_sc_box_t *)obj);
@@ -226,12 +264,15 @@ void bs_vkd3d_rpc_reset(bs_vkd3d_rpc_t *rpc) {
         uint32_t want = kTeardownOrder[pass];
         for (;;) {
             void *victim = NULL;
+            bs_vkd3d_cl_stage_t *vstage = NULL;
             pthread_rwlock_wrlock(&rpc->tbl_lock);
             for (uint32_t i = 1u; i < rpc->cap; i++) {
                 rpc_obj_slot_t *s = &rpc->slots[i];
                 if (s->in_use && s->kind == want) {
                     victim         = s->obj;
+                    vstage         = s->cl_stage;
                     s->obj         = NULL;
+                    s->cl_stage    = NULL;
                     s->kind        = BS_VKD3D_OBJ_NONE;
                     s->in_use      = 0u;
                     s->gen         = bump_gen(s->gen);
@@ -241,6 +282,7 @@ void bs_vkd3d_rpc_reset(bs_vkd3d_rpc_t *rpc) {
                 }
             }
             pthread_rwlock_unlock(&rpc->tbl_lock);
+            if (vstage) bs_vkd3d_cl_stage_unref(vstage);
             if (!victim) break;
             if (want == BS_VKD3D_OBJ_SWAPCHAIN) {
                 bs_vkd3d_rpc_sc_unref(rpc, (bs_vkd3d_rpc_sc_box_t *)victim);

@@ -121,14 +121,10 @@ P_VKD3D_PE_API void    Vkd3dRpcCmdBarrierTransition(uint64_t cl_h, uint64_t res_
                                                     uint32_t before, uint32_t after,
                                                     uint32_t flags);
 P_VKD3D_PE_API void    Vkd3dRpcCmdBarrierUav(uint64_t cl_h, uint64_t res_h, uint32_t flags);
-P_VKD3D_PE_API int32_t Vkd3dRpcCmdBarriersN(uint64_t cl_h, const void *bars, uint32_t count);
 P_VKD3D_PE_API void    Vkd3dRpcCmdSetPso(uint64_t cl_h, uint64_t pso_h);
 P_VKD3D_PE_API void    Vkd3dRpcCmdSetRootSig(uint64_t cl_h, uint32_t is_compute, uint64_t rs_h);
 P_VKD3D_PE_API void    Vkd3dRpcCmdSetDescHeaps(uint64_t cl_h, uint32_t count, uint64_t h0,
                                                uint64_t h1);
-P_VKD3D_PE_API int32_t Vkd3dRpcCmdSetRootConsts(uint64_t cl_h, uint32_t is_compute,
-                                                uint32_t root_idx, uint32_t num_vals,
-                                                const void *vals, uint32_t dst_off);
 P_VKD3D_PE_API void    Vkd3dRpcCmdSetRootView(uint64_t cl_h, uint32_t is_compute, uint32_t kind,
                                               uint32_t root_idx, uint64_t gpu_va);
 P_VKD3D_PE_API void    Vkd3dRpcCmdSetRootTable(uint64_t cl_h, uint32_t is_compute,
@@ -136,8 +132,6 @@ P_VKD3D_PE_API void    Vkd3dRpcCmdSetRootTable(uint64_t cl_h, uint32_t is_comput
 P_VKD3D_PE_API void    Vkd3dRpcCmdIaSetTopology(uint64_t cl_h, uint32_t topo);
 P_VKD3D_PE_API void    Vkd3dRpcCmdIaSetVb1(uint64_t cl_h, uint32_t slot, uint64_t loc,
                                            uint32_t size, uint32_t stride);
-P_VKD3D_PE_API int32_t Vkd3dRpcCmdIaSetVbsN(uint64_t cl_h, uint32_t start_slot, const void *vbs,
-                                            uint32_t count);
 P_VKD3D_PE_API void    Vkd3dRpcCmdIaSetIb(uint64_t cl_h, uint32_t has_ib, uint64_t loc,
                                           uint32_t size, uint32_t fmt);
 P_VKD3D_PE_API void    Vkd3dRpcCmdRsSetViewport1(uint64_t cl_h, float x, float y, float w, float h,
@@ -148,8 +142,6 @@ P_VKD3D_PE_API void    Vkd3dRpcCmdRsSetScissor1(uint64_t cl_h, int32_t left, int
 P_VKD3D_PE_API int32_t Vkd3dRpcCmdRsSetScissorsN(uint64_t cl_h, const void *rects, uint32_t count);
 P_VKD3D_PE_API void    Vkd3dRpcCmdOmSetRt1(uint64_t cl_h, uint32_t has_rtv, uint64_t rtv,
                                            uint32_t has_dsv, uint64_t dsv);
-P_VKD3D_PE_API int32_t Vkd3dRpcCmdOmSetRtsN(uint64_t cl_h, uint32_t num_rtvs, const void *rtvs,
-                                            uint32_t single_range, uint32_t has_dsv, uint64_t dsv);
 P_VKD3D_PE_API void    Vkd3dRpcCmdOmSetBlendFactor(uint64_t cl_h, float r, float g, float b,
                                                    float a);
 P_VKD3D_PE_API void    Vkd3dRpcCmdOmSetStencilRef(uint64_t cl_h, uint32_t ref);
@@ -193,6 +185,46 @@ P_VKD3D_PE_API void    Vkd3dRpcCmdSetPredication(uint64_t cl_h, uint64_t buf_h,
                                                  uint64_t aligned_off, uint32_t op);
 P_VKD3D_PE_API void    Vkd3dRpcCmdOmSetDepthBounds(uint64_t cl_h, float min_d, float max_d);
 P_VKD3D_PE_API void    Vkd3dRpcCmdExecBundle(uint64_t cl_h, uint64_t bundle_h);
+
+/* Bit-packing flags shared by batched Group D / descriptor ops (pure-C23, zero static inline). */
+#define P_VKD3D_BARRIER_DEFER_BIT       0x80000000u
+#define P_VKD3D_OM_RTS_SINGLE_RANGE_BIT 0x00000100u
+#define P_VKD3D_OM_RTS_HAS_DSV_BIT      0x00000200u
+#define P_VKD3D_RP_RESOLVE_PRESERVE_BIT 0x00000100u
+#define P_VKD3D_RP_RESOLVE_SLOT_DEPTH   8u
+#define P_VKD3D_RP_RESOLVE_SLOT_STENCIL 9u
+
+P_VKD3D_PE_API void    Vkd3dRpcCmdWriteBufImm1(uint64_t cl_h, uint64_t dst_va, uint32_t value,
+                                               uint32_t mode);
+P_VKD3D_PE_API void    Vkd3dRpcCmdSetRootConsts8(uint64_t cl_h, uint32_t meta, uint32_t v0,
+                                                 uint32_t v1, uint32_t v2, uint32_t v3,
+                                                 uint32_t v4, uint32_t v5, uint32_t v6,
+                                                 uint32_t v7);
+P_VKD3D_PE_API void    Vkd3dRpcCmdOmSetRts8(uint64_t cl_h, uint32_t meta, uint64_t r0, uint64_t r1,
+                                            uint64_t r2, uint64_t r3, uint64_t r4, uint64_t r5,
+                                            uint64_t r6, uint64_t r7, uint64_t dsv);
+P_VKD3D_PE_API void    Vkd3dRpcCmdBarrierAliasing(uint64_t cl_h, uint64_t before_h,
+                                                  uint64_t after_h, uint32_t flags);
+P_VKD3D_PE_API void    Vkd3dRpcCmdDiscardRes(uint64_t cl_h, uint64_t res_h, uint32_t has_region,
+                                             uint32_t first_sub, uint32_t num_sub);
+P_VKD3D_PE_API void    Vkd3dRpcCmdBeginRpRt(uint64_t cl_h, uint32_t slot_meta, uint64_t cpu_h,
+                                            uint32_t clear_fmt, float c0, float c1, float c2,
+                                            float c3);
+P_VKD3D_PE_API void    Vkd3dRpcCmdBeginRpDs(uint64_t cl_h, uint32_t types_meta, uint64_t cpu_h,
+                                            uint32_t clear_fmt, float depth, uint32_t stencil);
+P_VKD3D_PE_API void    Vkd3dRpcCmdBeginRpResolve(uint64_t cl_h, uint32_t slot_meta, uint64_t src_h,
+                                                 uint64_t dst_h, uint32_t fmt, uint32_t mode,
+                                                 uint32_t sub_count);
+P_VKD3D_PE_API void    Vkd3dRpcCmdBeginRpResolveSub(uint64_t cl_h, uint32_t slot, uint32_t src_sub,
+                                                    uint32_t dst_sub, uint32_t dst_x,
+                                                    uint32_t dst_y, int32_t l, int32_t t,
+                                                    int32_t r, int32_t b);
+P_VKD3D_PE_API void    Vkd3dRpcCmdBeginRpCommit(uint64_t cl_h, uint32_t flags);
+P_VKD3D_PE_API void    Vkd3dRpcCmdEndRp(uint64_t cl_h);
+P_VKD3D_PE_API void    Vkd3dRpcCopyDescsSimple(uint64_t dev_h, uint32_t count, uint64_t dst_h,
+                                               uint64_t src_h, uint32_t heap_type);
+P_VKD3D_PE_API void    Vkd3dRpcCreateCbv(uint64_t dev_h, uint64_t cpu_h, uint32_t has_desc,
+                                         uint64_t buf_va, uint32_t size_bytes);
 
 #ifdef __cplusplus
 }

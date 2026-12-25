@@ -1,12 +1,9 @@
 /*
  * vkd3d.patron/wine/d3d12_pe/d3d12_pe_cmdlist.c
- * Thin Win32 COM ID3D12GraphicsCommandList6 vtable routing hot scalar commands
- * directly into bs-patron-winegen's 64 KiB auto-batched Vkd3dRpcCmd* ring and
- * array commands into Vkd3dRpcCmd*N.
+ * Thin Win32 COM ID3D12GraphicsCommandList6 vtable routing hot commands
+ * directly into bs-patron-winegen's 64 KiB auto-batched Vkd3dRpcCmd* ring.
  */
 #include "d3d12_pe_internal.h"
-
-#define PE_MAX_BARRIERS 64u
 
 static HRESULT STDMETHODCALLTYPE cl_get_priv(ID3D12GraphicsCommandList6 *This, REFGUID g,
                                              UINT *sz, void *d) {
@@ -79,7 +76,6 @@ static HRESULT STDMETHODCALLTYPE cl_reset(ID3D12GraphicsCommandList6 *This,
     uint64_t ah = d3d12_pe_alloc_handle(alloc);
     if (!ah) return E_INVALIDARG;
     d3d12_pe_cmdlist_t *c = (d3d12_pe_cmdlist_t *)This;
-    c->rp_resolve_count = 0u;
     Vkd3dRpcCmdReset(c->handle, ah, d3d12_pe_pso_handle(init_pso));
     return S_OK;
 }
@@ -192,46 +188,33 @@ static void STDMETHODCALLTYPE cl_set_pso(ID3D12GraphicsCommandList6 *This, ID3D1
 static void STDMETHODCALLTYPE cl_barriers(ID3D12GraphicsCommandList6 *This, UINT cnt,
                                           const D3D12_RESOURCE_BARRIER *bars) {
     if (cnt == 0u || !bars) return;
-    uint64_t h = ((d3d12_pe_cmdlist_t *)This)->handle;
-    if (cnt == 1u) {
-        if (bars[0].Type == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION) {
-            Vkd3dRpcCmdBarrierTransition(h, d3d12_pe_res_handle(bars[0].Transition.pResource),
-                                         bars[0].Transition.Subresource,
-                                         (uint32_t)bars[0].Transition.StateBefore,
-                                         (uint32_t)bars[0].Transition.StateAfter,
-                                         (uint32_t)bars[0].Flags);
-            return;
-        }
-        if (bars[0].Type == D3D12_RESOURCE_BARRIER_TYPE_UAV) {
-            Vkd3dRpcCmdBarrierUav(h, d3d12_pe_res_handle(bars[0].UAV.pResource),
-                                  (uint32_t)bars[0].Flags);
-            return;
+    UINT last_valid = cnt;
+    for (UINT i = cnt; i > 0u; i--) {
+        D3D12_RESOURCE_BARRIER_TYPE t = bars[i - 1u].Type;
+        if (t == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION ||
+            t == D3D12_RESOURCE_BARRIER_TYPE_UAV ||
+            t == D3D12_RESOURCE_BARRIER_TYPE_ALIASING) {
+            last_valid = i - 1u;
+            break;
         }
     }
-    p_vkd3d_rpc_barrier_t wb[PE_MAX_BARRIERS];
-    uint32_t off = 0u;
-    while (off < cnt) {
-        uint32_t chunk = cnt - off;
-        if (chunk > PE_MAX_BARRIERS) chunk = PE_MAX_BARRIERS;
-        bs_wine_patron_zero(wb, chunk * sizeof(wb[0]));
-        for (uint32_t i = 0u; i < chunk; i++) {
-            const D3D12_RESOURCE_BARRIER *b = &bars[off + i];
-            wb[i].type  = (uint32_t)b->Type;
-            wb[i].flags = (uint32_t)b->Flags;
-            if (b->Type == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION) {
-                wb[i].res_a_h      = d3d12_pe_res_handle(b->Transition.pResource);
-                wb[i].subresource  = b->Transition.Subresource;
-                wb[i].state_before = (uint32_t)b->Transition.StateBefore;
-                wb[i].state_after  = (uint32_t)b->Transition.StateAfter;
-            } else if (b->Type == D3D12_RESOURCE_BARRIER_TYPE_UAV) {
-                wb[i].res_a_h = d3d12_pe_res_handle(b->UAV.pResource);
-            } else if (b->Type == D3D12_RESOURCE_BARRIER_TYPE_ALIASING) {
-                wb[i].res_a_h = d3d12_pe_res_handle(b->Aliasing.pResourceBefore);
-                wb[i].res_b_h = d3d12_pe_res_handle(b->Aliasing.pResourceAfter);
-            }
+    if (last_valid == cnt) return;
+    uint64_t h = ((d3d12_pe_cmdlist_t *)This)->handle;
+    for (UINT i = 0u; i <= last_valid; i++) {
+        const D3D12_RESOURCE_BARRIER *b = &bars[i];
+        uint32_t fl = ((uint32_t)b->Flags & ~P_VKD3D_BARRIER_DEFER_BIT) |
+                      ((i < last_valid) ? P_VKD3D_BARRIER_DEFER_BIT : 0u);
+        if (b->Type == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION) {
+            Vkd3dRpcCmdBarrierTransition(h, d3d12_pe_res_handle(b->Transition.pResource),
+                                         b->Transition.Subresource,
+                                         (uint32_t)b->Transition.StateBefore,
+                                         (uint32_t)b->Transition.StateAfter, fl);
+        } else if (b->Type == D3D12_RESOURCE_BARRIER_TYPE_UAV) {
+            Vkd3dRpcCmdBarrierUav(h, d3d12_pe_res_handle(b->UAV.pResource), fl);
+        } else if (b->Type == D3D12_RESOURCE_BARRIER_TYPE_ALIASING) {
+            Vkd3dRpcCmdBarrierAliasing(h, d3d12_pe_res_handle(b->Aliasing.pResourceBefore),
+                                       d3d12_pe_res_handle(b->Aliasing.pResourceAfter), fl);
         }
-        (void)Vkd3dRpcCmdBarriersN(h, wb, chunk);
-        off += chunk;
     }
 }
 static void STDMETHODCALLTYPE cl_exec_bundle(ID3D12GraphicsCommandList6 *This,
@@ -262,23 +245,42 @@ static void STDMETHODCALLTYPE cl_set_gfx_tbl(ID3D12GraphicsCommandList6 *This, U
                                              D3D12_GPU_DESCRIPTOR_HANDLE h) {
     Vkd3dRpcCmdSetRootTable(((d3d12_pe_cmdlist_t *)This)->handle, 0u, idx, h.ptr);
 }
+static void pe_emit_root_consts(uint64_t h, uint32_t is_compute, UINT idx,
+                                UINT cnt, const void *data, UINT off) {
+    if (cnt == 0u || !data) return;
+    const uint8_t *src = (const uint8_t *)data;
+    UINT done = 0u;
+    while (done < cnt) {
+        UINT chunk = cnt - done;
+        if (chunk > 8u) chunk = 8u;
+        uint32_t v[8];
+        bs_wine_patron_zero(v, sizeof(v));
+        bs_wine_patron_copy(v, src + (size_t)done * 4u, (size_t)chunk * 4u);
+        uint32_t meta = (is_compute & 1u) | ((chunk & 0xFu) << 4u) |
+                        ((idx & 0xFFu) << 8u) | (((off + done) & 0xFFFFu) << 16u);
+        Vkd3dRpcCmdSetRootConsts8(h, meta, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
+        done += chunk;
+    }
+}
 static void STDMETHODCALLTYPE cl_set_comp_c1(ID3D12GraphicsCommandList6 *This, UINT idx,
                                              UINT data, UINT off) {
-    uint32_t v = data;
-    (void)Vkd3dRpcCmdSetRootConsts(((d3d12_pe_cmdlist_t *)This)->handle, 1u, idx, 1u, &v, off);
+    uint32_t meta = 1u | (1u << 4u) | ((idx & 0xFFu) << 8u) | ((off & 0xFFFFu) << 16u);
+    Vkd3dRpcCmdSetRootConsts8(((d3d12_pe_cmdlist_t *)This)->handle, meta,
+                              data, 0u, 0u, 0u, 0u, 0u, 0u, 0u);
 }
 static void STDMETHODCALLTYPE cl_set_gfx_c1(ID3D12GraphicsCommandList6 *This, UINT idx,
                                             UINT data, UINT off) {
-    uint32_t v = data;
-    (void)Vkd3dRpcCmdSetRootConsts(((d3d12_pe_cmdlist_t *)This)->handle, 0u, idx, 1u, &v, off);
+    uint32_t meta = (1u << 4u) | ((idx & 0xFFu) << 8u) | ((off & 0xFFFFu) << 16u);
+    Vkd3dRpcCmdSetRootConsts8(((d3d12_pe_cmdlist_t *)This)->handle, meta,
+                              data, 0u, 0u, 0u, 0u, 0u, 0u, 0u);
 }
 static void STDMETHODCALLTYPE cl_set_comp_cn(ID3D12GraphicsCommandList6 *This, UINT idx,
                                              UINT cnt, const void *data, UINT off) {
-    (void)Vkd3dRpcCmdSetRootConsts(((d3d12_pe_cmdlist_t *)This)->handle, 1u, idx, cnt, data, off);
+    pe_emit_root_consts(((d3d12_pe_cmdlist_t *)This)->handle, 1u, idx, cnt, data, off);
 }
 static void STDMETHODCALLTYPE cl_set_gfx_cn(ID3D12GraphicsCommandList6 *This, UINT idx,
                                             UINT cnt, const void *data, UINT off) {
-    (void)Vkd3dRpcCmdSetRootConsts(((d3d12_pe_cmdlist_t *)This)->handle, 0u, idx, cnt, data, off);
+    pe_emit_root_consts(((d3d12_pe_cmdlist_t *)This)->handle, 0u, idx, cnt, data, off);
 }
 static void STDMETHODCALLTYPE cl_set_comp_cbv(ID3D12GraphicsCommandList6 *This, UINT idx,
                                               D3D12_GPU_VIRTUAL_ADDRESS va) {
@@ -315,13 +317,15 @@ static void STDMETHODCALLTYPE cl_ia_ib(ID3D12GraphicsCommandList6 *This,
 }
 static void STDMETHODCALLTYPE cl_ia_vbs(ID3D12GraphicsCommandList6 *This, UINT start_slot,
                                         UINT cnt, const D3D12_VERTEX_BUFFER_VIEW *vbs) {
-    if (cnt == 0u || !vbs) return;
+    if (cnt == 0u) return;
     uint64_t h = ((d3d12_pe_cmdlist_t *)This)->handle;
-    if (cnt == 1u) {
-        Vkd3dRpcCmdIaSetVb1(h, start_slot, vbs[0].BufferLocation, vbs[0].SizeInBytes,
-                            vbs[0].StrideInBytes);
-    } else {
-        (void)Vkd3dRpcCmdIaSetVbsN(h, start_slot, vbs, cnt);
+    for (UINT i = 0u; i < cnt; i++) {
+        if (vbs) {
+            Vkd3dRpcCmdIaSetVb1(h, start_slot + i, vbs[i].BufferLocation, vbs[i].SizeInBytes,
+                                vbs[i].StrideInBytes);
+        } else {
+            Vkd3dRpcCmdIaSetVb1(h, start_slot + i, 0ull, 0u, 0u);
+        }
     }
 }
 static void STDMETHODCALLTYPE cl_so_targets(ID3D12GraphicsCommandList6 *This, UINT s, UINT c,
@@ -339,9 +343,25 @@ static void STDMETHODCALLTYPE cl_om_rts(ID3D12GraphicsCommandList6 *This, UINT c
         uint32_t has_rtv = (cnt == 1u && rtvs) ? 1u : 0u;
         uint64_t rtv_h   = has_rtv ? (uint64_t)rtvs[0].ptr : 0ull;
         Vkd3dRpcCmdOmSetRt1(h, has_rtv, rtv_h, has_dsv, dsv_h);
-    } else {
-        (void)Vkd3dRpcCmdOmSetRtsN(h, cnt, rtvs, single_range ? 1u : 0u, has_dsv, dsv_h);
+        return;
     }
+    if (cnt > D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT) {
+        cnt = D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT;
+    }
+    uint64_t r[8];
+    bs_wine_patron_zero(r, sizeof(r));
+    if (rtvs) {
+        if (single_range) {
+            r[0] = (uint64_t)rtvs[0].ptr;
+        } else {
+            for (UINT i = 0u; i < cnt; i++) r[i] = (uint64_t)rtvs[i].ptr;
+        }
+    } else {
+        cnt = 0u;
+    }
+    uint32_t meta = (cnt & 0xFu) | (single_range ? P_VKD3D_OM_RTS_SINGLE_RANGE_BIT : 0u) |
+                    (has_dsv ? P_VKD3D_OM_RTS_HAS_DSV_BIT : 0u);
+    Vkd3dRpcCmdOmSetRts8(h, meta, r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], dsv_h);
 }
 static void STDMETHODCALLTYPE cl_clear_dsv(ID3D12GraphicsCommandList6 *This,
                                            D3D12_CPU_DESCRIPTOR_HANDLE dsv,
@@ -380,7 +400,11 @@ static void STDMETHODCALLTYPE cl_clear_uav_f(ID3D12GraphicsCommandList6 *This,
 }
 static void STDMETHODCALLTYPE cl_discard(ID3D12GraphicsCommandList6 *This, ID3D12Resource *r,
                                          const D3D12_DISCARD_REGION *reg) {
-    (void)This; (void)r; (void)reg;
+    if (!r || (reg && reg->NumRects > 0u)) return;
+    uint64_t rh = d3d12_pe_res_handle(r);
+    if (!rh) return;
+    Vkd3dRpcCmdDiscardRes(((d3d12_pe_cmdlist_t *)This)->handle, rh, reg ? 1u : 0u,
+                          reg ? reg->FirstSubresource : 0u, reg ? reg->NumSubresources : 0u);
 }
 static void STDMETHODCALLTYPE cl_begin_query(ID3D12GraphicsCommandList6 *This, ID3D12QueryHeap *qh,
                                              D3D12_QUERY_TYPE t, UINT i) {
@@ -462,76 +486,88 @@ static void STDMETHODCALLTYPE cl_set_view_inst(ID3D12GraphicsCommandList6 *This,
 static void STDMETHODCALLTYPE cl_write_buf_imm(ID3D12GraphicsCommandList6 *This, UINT count,
     const D3D12_WRITEBUFFERIMMEDIATE_PARAMETER *params,
     const D3D12_WRITEBUFFERIMMEDIATE_MODE *modes) {
-    (void)This; (void)count; (void)params; (void)modes;
-    d3d12_pe_log_stub("ID3D12GraphicsCommandList2::WriteBufferImmediate");
+    if (count == 0u || !params) return;
+    uint64_t h = ((d3d12_pe_cmdlist_t *)This)->handle;
+    for (UINT i = 0u; i < count; i++) {
+        uint32_t mode = modes ? (uint32_t)modes[i] : 0u;
+        Vkd3dRpcCmdWriteBufImm1(h, params[i].Dest, params[i].Value, mode);
+    }
 }
 static void STDMETHODCALLTYPE cl_set_prot_sess(ID3D12GraphicsCommandList6 *This,
                                                ID3D12ProtectedResourceSession *sess) {
     (void)This; (void)sess;
 }
+static void pe_emit_rp_resolve(uint64_t cl_h, uint32_t slot,
+                               const D3D12_RENDER_PASS_ENDING_ACCESS_RESOLVE_PARAMETERS *rp) {
+    if (!rp) return;
+    uint32_t slot_meta = (slot & 0xFu) |
+                         (rp->PreserveResolveSource ? P_VKD3D_RP_RESOLVE_PRESERVE_BIT : 0u);
+    Vkd3dRpcCmdBeginRpResolve(cl_h, slot_meta, d3d12_pe_res_handle(rp->pSrcResource),
+                              d3d12_pe_res_handle(rp->pDstResource), (uint32_t)rp->Format,
+                              (uint32_t)rp->ResolveMode, rp->SubresourceCount);
+    for (UINT s = 0u; s < rp->SubresourceCount && rp->pSubresourceParameters; s++) {
+        const D3D12_RENDER_PASS_ENDING_ACCESS_RESOLVE_SUBRESOURCE_PARAMETERS *sp =
+            &rp->pSubresourceParameters[s];
+        Vkd3dRpcCmdBeginRpResolveSub(cl_h, slot, sp->SrcSubresource, sp->DstSubresource,
+                                     sp->DstX, sp->DstY, sp->SrcRect.left, sp->SrcRect.top,
+                                     sp->SrcRect.right, sp->SrcRect.bottom);
+    }
+}
 static void STDMETHODCALLTYPE cl_begin_rp(ID3D12GraphicsCommandList6 *This, UINT rt_cnt,
                                           const D3D12_RENDER_PASS_RENDER_TARGET_DESC *rts,
                                           const D3D12_RENDER_PASS_DEPTH_STENCIL_DESC *ds,
                                           D3D12_RENDER_PASS_FLAGS flags) {
-    (void)flags;
-    d3d12_pe_cmdlist_t *c = (d3d12_pe_cmdlist_t *)This;
-    c->rp_resolve_count = 0u;
+    uint64_t h = ((d3d12_pe_cmdlist_t *)This)->handle;
     if (rt_cnt > D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT) {
         rt_cnt = D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT;
     }
-    D3D12_CPU_DESCRIPTOR_HANDLE rtv_hs[D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT];
-    for (UINT i = 0u; i < rt_cnt && rts; i++) rtv_hs[i] = rts[i].cpuDescriptor;
-    const D3D12_CPU_DESCRIPTOR_HANDLE *dsv_ptr =
-        (ds && ds->cpuDescriptor.ptr) ? &ds->cpuDescriptor : NULL;
-    cl_om_rts(This, rts ? rt_cnt : 0u, (rts && rt_cnt) ? rtv_hs : NULL, FALSE, dsv_ptr);
-
     for (UINT i = 0u; i < rt_cnt && rts; i++) {
+        uint32_t beg = (uint32_t)rts[i].BeginningAccess.Type;
+        uint32_t end = (uint32_t)rts[i].EndingAccess.Type;
+        uint32_t sm  = (i & 0xFu) | ((beg & 0xFu) << 4u) | ((end & 0xFu) << 8u);
+        uint32_t cfmt = 0u;
+        float c0 = 0.0f, c1 = 0.0f, c2 = 0.0f, c3 = 0.0f;
         if (rts[i].BeginningAccess.Type == D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_CLEAR) {
-            cl_clear_rtv(This, rts[i].cpuDescriptor,
-                         rts[i].BeginningAccess.Clear.ClearValue.Color, 0u, NULL);
+            cfmt = (uint32_t)rts[i].BeginningAccess.Clear.ClearValue.Format;
+            c0   = rts[i].BeginningAccess.Clear.ClearValue.Color[0];
+            c1   = rts[i].BeginningAccess.Clear.ClearValue.Color[1];
+            c2   = rts[i].BeginningAccess.Clear.ClearValue.Color[2];
+            c3   = rts[i].BeginningAccess.Clear.ClearValue.Color[3];
         }
+        Vkd3dRpcCmdBeginRpRt(h, sm, (uint64_t)rts[i].cpuDescriptor.ptr, cfmt, c0, c1, c2, c3);
         if (rts[i].EndingAccess.Type == D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_RESOLVE) {
-            const D3D12_RENDER_PASS_ENDING_ACCESS_RESOLVE_PARAMETERS *rp =
-                &rts[i].EndingAccess.Resolve;
-            uint64_t sh = d3d12_pe_res_handle(rp->pSrcResource);
-            uint64_t dh = d3d12_pe_res_handle(rp->pDstResource);
-            for (UINT s = 0u; s < rp->SubresourceCount && rp->pSubresourceParameters &&
-                              c->rp_resolve_count < 16u; s++) {
-                d3d12_pe_rp_resolve_t *dst = &c->rp_resolves[c->rp_resolve_count++];
-                dst->src_h   = sh;
-                dst->dst_h   = dh;
-                dst->src_sub = rp->pSubresourceParameters[s].SrcSubresource;
-                dst->dst_sub = rp->pSubresourceParameters[s].DstSubresource;
-                dst->fmt     = (uint32_t)rp->Format;
-            }
+            pe_emit_rp_resolve(h, i, &rts[i].EndingAccess.Resolve);
         }
     }
-    if (ds && ds->cpuDescriptor.ptr) {
-        D3D12_CLEAR_FLAGS cf = (D3D12_CLEAR_FLAGS)0;
-        FLOAT depth = 1.0f;
-        UINT8 stencil = 0u;
+    if (ds) {
+        uint32_t db = (uint32_t)ds->DepthBeginningAccess.Type;
+        uint32_t sb = (uint32_t)ds->StencilBeginningAccess.Type;
+        uint32_t de = (uint32_t)ds->DepthEndingAccess.Type;
+        uint32_t se = (uint32_t)ds->StencilEndingAccess.Type;
+        uint32_t tm = (db & 0xFu) | ((sb & 0xFu) << 4u) | ((de & 0xFu) << 8u) | ((se & 0xFu) << 12u);
+        uint32_t cfmt = 0u;
+        float depth = 1.0f;
+        uint32_t stencil = 0u;
         if (ds->DepthBeginningAccess.Type == D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_CLEAR) {
-            cf |= D3D12_CLEAR_FLAG_DEPTH;
+            cfmt  = (uint32_t)ds->DepthBeginningAccess.Clear.ClearValue.Format;
             depth = ds->DepthBeginningAccess.Clear.ClearValue.DepthStencil.Depth;
         }
         if (ds->StencilBeginningAccess.Type == D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_CLEAR) {
-            cf |= D3D12_CLEAR_FLAG_STENCIL;
-            stencil = ds->StencilBeginningAccess.Clear.ClearValue.DepthStencil.Stencil;
+            if (cfmt == 0u) cfmt = (uint32_t)ds->StencilBeginningAccess.Clear.ClearValue.Format;
+            stencil = (uint32_t)ds->StencilBeginningAccess.Clear.ClearValue.DepthStencil.Stencil;
         }
-        if (cf != (D3D12_CLEAR_FLAGS)0) {
-            cl_clear_dsv(This, ds->cpuDescriptor, cf, depth, stencil, 0u, NULL);
+        Vkd3dRpcCmdBeginRpDs(h, tm, (uint64_t)ds->cpuDescriptor.ptr, cfmt, depth, stencil);
+        if (ds->DepthEndingAccess.Type == D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_RESOLVE) {
+            pe_emit_rp_resolve(h, P_VKD3D_RP_RESOLVE_SLOT_DEPTH, &ds->DepthEndingAccess.Resolve);
+        }
+        if (ds->StencilEndingAccess.Type == D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_RESOLVE) {
+            pe_emit_rp_resolve(h, P_VKD3D_RP_RESOLVE_SLOT_STENCIL, &ds->StencilEndingAccess.Resolve);
         }
     }
+    Vkd3dRpcCmdBeginRpCommit(h, (uint32_t)flags);
 }
 static void STDMETHODCALLTYPE cl_end_rp(ID3D12GraphicsCommandList6 *This) {
-    d3d12_pe_cmdlist_t *c = (d3d12_pe_cmdlist_t *)This;
-    for (uint32_t i = 0u; i < c->rp_resolve_count; i++) {
-        const d3d12_pe_rp_resolve_t *r = &c->rp_resolves[i];
-        if (r->src_h && r->dst_h) {
-            Vkd3dRpcCmdResolveSubres(c->handle, r->dst_h, r->dst_sub, r->src_h, r->src_sub, r->fmt);
-        }
-    }
-    c->rp_resolve_count = 0u;
+    Vkd3dRpcCmdEndRp(((d3d12_pe_cmdlist_t *)This)->handle);
 }
 static void STDMETHODCALLTYPE cl_init_meta(ID3D12GraphicsCommandList6 *This, ID3D12MetaCommand *m,
                                            const void *p, SIZE_T sz) {

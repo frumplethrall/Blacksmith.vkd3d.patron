@@ -16,6 +16,7 @@
 #include "bs_abi_temper.h"
 #include "bs_forge_services_contract.h"
 #include "p_vkd3d_contract.h"
+#include "p_vkd3d_rpc_pe.h"
 #include "p_vkd3d_rpc_pod.h"
 #include "vkd3d_wine_host.h"
 
@@ -40,7 +41,8 @@ enum bs_vkd3d_obj_kind {
     BS_VKD3D_OBJ_KIND_COUNT = 14u,
 };
 
-typedef struct bs_vkd3d_rpc bs_vkd3d_rpc_t;
+typedef struct bs_vkd3d_rpc      bs_vkd3d_rpc_t;
+typedef struct bs_vkd3d_cl_stage bs_vkd3d_cl_stage_t;
 
 typedef struct bs_vkd3d_rpc_sc_box {
     p_vkd3d_swapchain_t *sc;
@@ -73,9 +75,16 @@ void            bs_vkd3d_rpc_fill_wine_ops(p_vkd3d_wine_ops_t *out_ops);
 uint64_t               bs_vkd3d_rpc_handle_alloc(bs_vkd3d_rpc_t *rpc, uint32_t kind, void *obj);
 void                  *bs_vkd3d_rpc_handle_acquire(bs_vkd3d_rpc_t *rpc, uint64_t handle, uint32_t kind);
 void                   bs_vkd3d_rpc_handle_unref(void *obj);
+bs_vkd3d_cl_stage_t   *bs_vkd3d_rpc_cl_stage_acquire(bs_vkd3d_rpc_t *rpc, uint64_t handle, void **out_cl);
 bs_vkd3d_rpc_sc_box_t *bs_vkd3d_rpc_sc_acquire(bs_vkd3d_rpc_t *rpc, uint64_t handle);
 void                   bs_vkd3d_rpc_sc_unref(bs_vkd3d_rpc_t *rpc, bs_vkd3d_rpc_sc_box_t *box);
 int                    bs_vkd3d_rpc_handle_release(bs_vkd3d_rpc_t *rpc, uint64_t handle);
+
+/* Opaque per-cmdlist staging lifecycle (bs_vkd3d_rpc_cmd.c). */
+bs_vkd3d_cl_stage_t *bs_vkd3d_cl_stage_create(void);
+void                 bs_vkd3d_cl_stage_addref(bs_vkd3d_cl_stage_t *stage);
+void                 bs_vkd3d_cl_stage_unref(bs_vkd3d_cl_stage_t *stage);
+void                 bs_vkd3d_cl_stage_clear(bs_vkd3d_cl_stage_t *stage);
 
 /* Typed handler registration helpers (bs_vkd3d_rpc_objs.c / bs_vkd3d_rpc_cmd.c). */
 void bs_vkd3d_rpc_register_obj_ops(p_vkd3d_wine_ops_t *ops);

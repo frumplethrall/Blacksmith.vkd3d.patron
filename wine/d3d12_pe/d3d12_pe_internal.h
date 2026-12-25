@@ -78,14 +78,6 @@ typedef struct d3d12_pe_alloc {
     D3D12_COMMAND_LIST_TYPE type;
 } d3d12_pe_alloc_t;
 
-typedef struct d3d12_pe_rp_resolve {
-    uint64_t src_h;
-    uint64_t dst_h;
-    uint32_t src_sub;
-    uint32_t dst_sub;
-    uint32_t fmt;
-} d3d12_pe_rp_resolve_t;
-
 typedef struct d3d12_pe_cmdlist {
     ID3D12GraphicsCommandList6 iface;
     LONG                       refcount;
@@ -93,8 +85,6 @@ typedef struct d3d12_pe_cmdlist {
     uint64_t                   handle;
     d3d12_pe_device_t         *dev;
     D3D12_COMMAND_LIST_TYPE    type;
-    uint32_t                   rp_resolve_count;
-    d3d12_pe_rp_resolve_t      rp_resolves[16];
 } d3d12_pe_cmdlist_t;
 
 typedef struct d3d12_pe_res {

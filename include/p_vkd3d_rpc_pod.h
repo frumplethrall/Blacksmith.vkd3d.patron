@@ -88,17 +88,6 @@ typedef struct p_vkd3d_rpc_gfx_pso_state {
     uint32_t pad_;
 } p_vkd3d_rpc_gfx_pso_state_t;
 
-typedef struct p_vkd3d_rpc_barrier {
-    uint32_t type;
-    uint32_t flags;
-    uint64_t res_a_h;
-    uint64_t res_b_h;
-    uint32_t subresource;
-    uint32_t state_before;
-    uint32_t state_after;
-    uint32_t pad_;
-} p_vkd3d_rpc_barrier_t;
-
 typedef struct p_vkd3d_rpc_tex_loc {
     uint64_t res_h;
     uint32_t type; /* 0 = SUBRESOURCE_INDEX, 1 = PLACED_FOOTPRINT */
@@ -116,7 +105,6 @@ _Static_assert(sizeof(p_vkd3d_rpc_info_t) == 240u, "rpc_info size");
 _Static_assert(sizeof(p_vkd3d_rpc_root_param_t) == 24u, "rpc_root_param size");
 _Static_assert(sizeof(p_vkd3d_rpc_input_elem_t) == 56u, "rpc_input_elem size");
 _Static_assert(sizeof(p_vkd3d_rpc_gfx_pso_state_t) == 496u, "rpc_gfx_pso_state size");
-_Static_assert(sizeof(p_vkd3d_rpc_barrier_t) == 40u, "rpc_barrier size");
 _Static_assert(sizeof(p_vkd3d_rpc_tex_loc_t) == 48u, "rpc_tex_loc size");
 
 #ifdef __cplusplus

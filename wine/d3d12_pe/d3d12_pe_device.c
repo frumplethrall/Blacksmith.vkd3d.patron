@@ -1224,8 +1224,8 @@ static HRESULT STDMETHODCALLTYPE dev_create_rs(ID3D12Device8 *This, UINT node_ma
 static void STDMETHODCALLTYPE dev_create_cbv(ID3D12Device8 *This,
                                              const D3D12_CONSTANT_BUFFER_VIEW_DESC *desc,
                                              D3D12_CPU_DESCRIPTOR_HANDLE h) {
-    (void)Vkd3dRpcCreateView(((d3d12_pe_device_t *)This)->handle, 0ull, 0ull, (uint64_t)h.ptr,
-                             P_VKD3D_VIEW_CBV, desc, desc ? (uint32_t)sizeof(*desc) : 0u);
+    Vkd3dRpcCreateCbv(((d3d12_pe_device_t *)This)->handle, (uint64_t)h.ptr, desc ? 1u : 0u,
+                      desc ? desc->BufferLocation : 0ull, desc ? desc->SizeInBytes : 0u);
 }
 static void STDMETHODCALLTYPE dev_create_srv(ID3D12Device8 *This, ID3D12Resource *res,
                                              const D3D12_SHADER_RESOURCE_VIEW_DESC *desc,
@@ -1273,11 +1273,9 @@ static void STDMETHODCALLTYPE dev_copy_descs_simple(ID3D12Device8 *This, UINT co
                                                     D3D12_CPU_DESCRIPTOR_HANDLE dst,
                                                     D3D12_CPU_DESCRIPTOR_HANDLE src,
                                                     D3D12_DESCRIPTOR_HEAP_TYPE type) {
-    uint64_t dh = (uint64_t)dst.ptr;
-    uint64_t sh = (uint64_t)src.ptr;
-    uint32_t n  = count;
-    (void)Vkd3dRpcCopyDescriptors(((d3d12_pe_device_t *)This)->handle, (uint32_t)type,
-                                  1u, &dh, &n, 1u, &sh, &n);
+    if (count == 0u) return;
+    Vkd3dRpcCopyDescsSimple(((d3d12_pe_device_t *)This)->handle, count, (uint64_t)dst.ptr,
+                            (uint64_t)src.ptr, (uint32_t)type);
 }
 
 static D3D12_RESOURCE_ALLOCATION_INFO *STDMETHODCALLTYPE dev_get_alloc_info(

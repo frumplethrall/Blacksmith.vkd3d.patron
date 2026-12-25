@@ -693,6 +693,30 @@ static int op_copy_descriptors(void *vctx, uint64_t dev_h, uint32_t heap_type,
     return BS_FORGE_OK;
 }
 
+static int op_copy_descs_simple(void *vctx, uint64_t dev_h, uint32_t count,
+                                uint64_t dst_h, uint64_t src_h, uint32_t heap_type) {
+    ID3D12Device *dev =
+        (ID3D12Device *)bs_vkd3d_rpc_handle_acquire((bs_vkd3d_rpc_t *)vctx, dev_h, BS_VKD3D_OBJ_DEVICE);
+    if (!dev) return BS_FORGE_ERR_INVALID;
+    D3D12_CPU_DESCRIPTOR_HANDLE dh = { (SIZE_T)dst_h };
+    D3D12_CPU_DESCRIPTOR_HANDLE sh = { (SIZE_T)src_h };
+    ID3D12Device_CopyDescriptorsSimple(dev, count, dh, sh, (D3D12_DESCRIPTOR_HEAP_TYPE)heap_type);
+    bs_vkd3d_rpc_handle_unref(dev);
+    return BS_FORGE_OK;
+}
+
+static int op_create_cbv(void *vctx, uint64_t dev_h, uint64_t cpu_h, uint32_t has_desc,
+                         uint64_t buf_va, uint32_t size_bytes) {
+    ID3D12Device *dev =
+        (ID3D12Device *)bs_vkd3d_rpc_handle_acquire((bs_vkd3d_rpc_t *)vctx, dev_h, BS_VKD3D_OBJ_DEVICE);
+    if (!dev) return BS_FORGE_ERR_INVALID;
+    D3D12_CPU_DESCRIPTOR_HANDLE ch = { (SIZE_T)cpu_h };
+    D3D12_CONSTANT_BUFFER_VIEW_DESC d = { buf_va, size_bytes };
+    ID3D12Device_CreateConstantBufferView(dev, has_desc ? &d : NULL, ch);
+    bs_vkd3d_rpc_handle_unref(dev);
+    return BS_FORGE_OK;
+}
+
 static int op_create_fence(void *vctx, uint64_t dev_h, uint64_t init_val, uint32_t flags,
                            uint64_t *fence_h, int32_t *out_ret) {
     bs_vkd3d_rpc_t *r = (bs_vkd3d_rpc_t *)vctx;
@@ -888,6 +912,8 @@ void bs_vkd3d_rpc_register_obj_ops(p_vkd3d_wine_ops_t *o) {
     o->Vkd3dRpcCreateDescHeap        = op_create_desc_heap;
     o->Vkd3dRpcCreateView            = op_create_view;
     o->Vkd3dRpcCopyDescriptors       = op_copy_descriptors;
+    o->Vkd3dRpcCopyDescsSimple       = op_copy_descs_simple;
+    o->Vkd3dRpcCreateCbv             = op_create_cbv;
     o->Vkd3dRpcCreateFence           = op_create_fence;
     o->Vkd3dRpcFenceGetValue         = op_fence_get_value;
     o->Vkd3dRpcFenceSignalCpu        = op_fence_signal_cpu;

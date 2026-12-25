@@ -427,7 +427,7 @@ static void native_set_temper(void *vctx, const struct bs_temper_profile *profil
 }
 
 static int native_get_wine_ops(void *vctx, void *out_ops, uint32_t ops_size, void **out_user_ctx) {
-    if (!out_ops || ops_size < (uint32_t)sizeof(p_vkd3d_wine_ops_t) || !out_user_ctx) {
+    if (!out_ops || ops_size != (uint32_t)sizeof(p_vkd3d_wine_ops_t) || !out_user_ctx) {
         return P_VKD3D_ERR_INVALID;
     }
     bs_vkd3d_rpc_t *rpc = native_ensure_rpc((bs_vkd3d_native_state_t *)vctx);
