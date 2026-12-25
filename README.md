@@ -2,7 +2,7 @@
 
 The **VKD3D-Proton Patron (`vkd3d.patron`)** runs **Direct3D 12** Windows games on Apple Silicon by wrapping a native macOS arm64 build of **vkd3d-proton 3.2.0** directly over `vk.patron`'s borrowed Vulkan 1.4 bridge — bundled with an ARM64EC/x64 `d3d12.dll` Guest RPC bridge and zero external MoltenVK or `libvulkan`.
 
-- **Patron Version:** `0.1.1.1` (Minimum Blacksmith SDK: `0.4.1.0`, `sdk_abi = 1`)
+- **Patron Version:** `0.2.0.0` (Minimum Blacksmith SDK: `0.4.3.0`, `sdk_abi = 1`)
 - **Provides:** `driver.d3d12`, `guest.rpc.d3d12` (`BS_CAP_PRIO_BUILTIN`, cleanly overridable by a future native D3D12 Patron)
 - **Requires:** `driver.vk` ([Blacksmith.vk.patron](https://github.com/frumplethrall/Blacksmith.vk.patron))
 - **Bundled Wine Payload:** `arm64ec/d3d12.dll`, `x64/d3d12.dll` (`wine_override = native`)

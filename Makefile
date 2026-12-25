@@ -11,7 +11,7 @@ include $(subst $(_BS_SP),\$(_BS_SP),$(BLACKSMITH_SDK))/share/blacksmith-sdk.mk
 
 PATRON_NAME     := vkd3d
 PATRON_TITLE    := VKD3D-Proton (D3D12 over Vulkan)
-PATRON_VERSION  := 0.1.1.1
+PATRON_VERSION  := 0.2.0.0
 VKD3D_UPSTREAM_VER := 3.2.0
 PATRON_PROVIDES := driver.d3d12,guest.rpc.d3d12
 PATRON_REQUIRES := driver.vk
