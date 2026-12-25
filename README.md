@@ -34,30 +34,24 @@ flowchart LR
 
 ---
 
-## Installing (Players)
+## Installation & Build
 
-- **Recommended (1-Click):** Open [Blacksmith](https://github.com/frumplethrall/Blacksmith) → **03 PATRONS** → install **`vk.patron`**, **`dxvk.patron`** (provides `dxgi.dll`), and **`vkd3d.patron`**.
-- **Manual:** Download `vkd3d.patron.zip` from [Releases](https://github.com/frumplethrall/Blacksmith.vkd3d.patron/releases), unzip `vkd3d.patron`, and drop it into `~/Library/Application Support/Blacksmith/Patrons/`.
-
----
-
-## Building, Auditing & Testing (Developers)
-
-Built strictly against an installed **[Blacksmith SDK](https://github.com/frumplethrall/Blacksmith.sdk)** (`BLACKSMITH_SDK`, default `~/Library/Application Support/Blacksmith/SDK`):
-
-```sh
-make               # build self-contained build/vkd3d.patron (+ Wine PE d3d12.dll)
-make audit         # verify MH_BUNDLE, nested Frameworks/libvkd3d_native.dylib, and deep codesign
-make test          # run Patron capability, session, authority, and loader tests
-make test-d3d12    # run headless D3D12 device, copy, swapchain, and DXIL pixel-readback GPU tests
-make test-rpc      # run Guest RPC bridge verification tests
-make test-window   # open a live Blacksmith window and render 30 D3D12 DXIL frames
-make release       # stage verified Release Build/Patrons/vkd3d.patron
-make install       # install into ~/Library/Application Support/Blacksmith/Patrons/
-```
+- **Blacksmith App:** Install `vk.patron`, `dxvk.patron` (for `dxgi.dll`), and `vkd3d.patron` from the **Patrons** tab in [Blacksmith.app](https://github.com/frumplethrall/Blacksmith). Blacksmith verifies every archive against [`blacksmith-source.json`](blacksmith-source.json) before installing into `~/Library/Application Support/Blacksmith/Patrons/`.
+- **Building from Source:** Requires Apple Silicon macOS, an installed [Blacksmith SDK](https://github.com/frumplethrall/Blacksmith.sdk), and `llvm-mingw` for the guest `d3d12.dll` bridges:
+  ```sh
+  make                     # Build self-contained vkd3d.patron (+ Wine PE d3d12.dll)
+  make audit               # Verify bundle layout, isolated backend, manifest, and codesign
+  make test                # Run Patron capability, session, authority, and loader tests
+  make test-d3d12          # Run headless Direct3D 12 device, copy, swapchain, and DXIL GPU tests
+  make test-rpc            # Run Guest RPC bridge verification tests
+  make test-wine-headless  # Run end-to-end headless Wine Direct3D 12 verification
+  make install             # Install into ~/Library/Application Support/Blacksmith/Patrons/
+  ```
 
 ---
 
-## Valid Source & Releases
+## Licensing
 
-Ships a verified `blacksmith-source.json` (`kind = "patron"`) stamped with live SHA-256 checksums on every GitHub Release for one-click updates in Blacksmith.
+- **Blacksmith VKD3D-Proton Patron (`frumplethrall/Blacksmith.vkd3d.patron`):** [MIT License](LICENSE) — covers the Patron host wrapper, Guest RPC bridge, manifests, and build tooling.
+- **VKD3D-Proton Patches & Isolated Native Backend (`Frameworks/libvkd3d_native.dylib`, `native/vkd3d-proton-*.patch`, `patches/vkd3d-proton-*.patch`):** Built from [HansKristian-Work/vkd3d-proton](https://github.com/HansKristian-Work/vkd3d-proton) and licensed under the **GNU Lesser General Public License v2.1 or later (LGPL-2.1-or-later)** (see [VKD3D_PROTON_COPYING.txt](VKD3D_PROTON_COPYING.txt); the complete verbatim LGPL-2.1 text is bundled inside `vkd3d.patron/Contents/Resources/licenses/`). Because `libvkd3d_native.dylib` is dynamically loaded by `vkd3d.patron`, users may rebuild and replace it from upstream `vkd3d-proton` source using the public patches in this repository.
+- **Upstream `dxil-spirv` Shader Compiler (bundled inside `libvkd3d_native.dylib`):** MIT License (see [DXIL_SPIRV_LICENSE.txt](DXIL_SPIRV_LICENSE.txt)).
