@@ -86,13 +86,29 @@ HRESULT STDMETHODCALLTYPE d3d12_pe_dev_set_ev_multi(
         if (SUCCEEDED(hr) && ev) (void)SetEvent(ev);
         return hr;
     }
+    if (ev) {
+        int all_done = 1;
+        for (UINT i = 0u; i < fence_count; i++) {
+            uint64_t fh = d3d12_pe_fence_handle(fences[i]);
+            if (!fh) return E_INVALIDARG;
+            uint64_t cur = 0ull;
+            if (FAILED((HRESULT)Vkd3dRpcFenceGetValue(fh, &cur)) || cur < values[i]) {
+                all_done = 0;
+                break;
+            }
+        }
+        if (all_done) {
+            (void)SetEvent(ev);
+            return S_OK;
+        }
+        return d3d12_pe_fence_async_wait(fences, values, fence_count, ev);
+    }
     for (UINT i = 0u; i < fence_count; i++) {
         uint64_t fh = d3d12_pe_fence_handle(fences[i]);
         if (!fh) return E_INVALIDARG;
         HRESULT hr = (HRESULT)Vkd3dRpcFenceWait(fh, values[i]);
         if (FAILED(hr)) return hr;
     }
-    if (ev) (void)SetEvent(ev);
     return S_OK;
 }
 

@@ -218,6 +218,10 @@ uint64_t d3d12_pe_csig_handle(ID3D12CommandSignature *obj);
 uint64_t d3d12_pe_cmdlist_handle(ID3D12CommandList *obj);
 uint64_t d3d12_pe_fence_handle(ID3D12Fence *obj);
 uint64_t d3d12_pe_qheap_handle(ID3D12QueryHeap *obj);
+/* Non-blocking async fence wait: claims an idle pool worker only when idle > queued,
+ * otherwise spawns an overflow worker so concurrent waits never serialize behind blocked waits. */
+HRESULT  d3d12_pe_fence_async_wait(ID3D12Fence *const *fences, const UINT64 *vals,
+                                   UINT count, HANDLE ev);
 
 /* ID3D12Device1..8 extension vtable methods (implemented in d3d12_pe_device_ext.c). */
 HRESULT STDMETHODCALLTYPE d3d12_pe_dev_create_pipe_lib(

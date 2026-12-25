@@ -519,6 +519,156 @@ static UINT64 STDMETHODCALLTYPE fn_get_val(ID3D12Fence1 *This) {
     (void)Vkd3dRpcFenceGetValue(((d3d12_pe_fence_t *)This)->handle, &val);
     return val;
 }
+#define PE_FENCE_POOL_MAX_IDLE 16u
+
+typedef struct pe_fence_wait_job {
+    struct pe_fence_wait_job *next;
+    HANDLE                    ev;
+    uint8_t                   owns_ev;
+    UINT                      count;
+    ID3D12Fence             **fences;
+    UINT64                   *vals;
+    ID3D12Fence              *inline_fence;
+    UINT64                    inline_val;
+} pe_fence_wait_job_t;
+
+static struct {
+    LONG                 init_state;
+    CRITICAL_SECTION     cs;
+    CONDITION_VARIABLE   cv;
+    pe_fence_wait_job_t *head;
+    pe_fence_wait_job_t *tail;
+    uint32_t             idle_workers;
+    uint32_t             queued_jobs;
+    uint32_t             total_workers;
+} g_fence_pool;
+
+static void pe_fence_pool_ensure_init(void) {
+    if (InterlockedCompareExchange(&g_fence_pool.init_state, 0, 0) == 2) return;
+    if (InterlockedCompareExchange(&g_fence_pool.init_state, 1, 0) == 0) {
+        InitializeCriticalSection(&g_fence_pool.cs);
+        InitializeConditionVariable(&g_fence_pool.cv);
+        InterlockedExchange(&g_fence_pool.init_state, 2);
+        return;
+    }
+    while (InterlockedCompareExchange(&g_fence_pool.init_state, 0, 0) != 2) {
+        SwitchToThread();
+    }
+}
+
+static void pe_fence_run_job(pe_fence_wait_job_t *job) {
+    if (!job) return;
+    int all_ok = 1;
+    for (UINT i = 0u; i < job->count; i++) {
+        uint64_t fh = d3d12_pe_fence_handle(job->fences[i]);
+        if (!fh || FAILED((HRESULT)Vkd3dRpcFenceWait(fh, job->vals[i]))) {
+            all_ok = 0;
+            break;
+        }
+    }
+    if (all_ok && job->ev) (void)SetEvent(job->ev);
+    if (job->owns_ev && job->ev) (void)CloseHandle(job->ev);
+    for (UINT i = 0u; i < job->count; i++) {
+        if (job->fences[i]) (void)job->fences[i]->lpVtbl->Release(job->fences[i]);
+    }
+    if (job->count > 1u) {
+        bs_wine_patron_free(job->fences);
+        bs_wine_patron_free(job->vals);
+    }
+    bs_wine_patron_free(job);
+}
+
+static DWORD WINAPI pe_fence_pool_worker(LPVOID arg) {
+    pe_fence_wait_job_t *job = (pe_fence_wait_job_t *)arg;
+    if (job) pe_fence_run_job(job);
+    EnterCriticalSection(&g_fence_pool.cs);
+    for (;;) {
+        if (g_fence_pool.head) {
+            job = g_fence_pool.head;
+            g_fence_pool.head = job->next;
+            if (!g_fence_pool.head) g_fence_pool.tail = NULL;
+            if (g_fence_pool.queued_jobs > 0u) g_fence_pool.queued_jobs--;
+            LeaveCriticalSection(&g_fence_pool.cs);
+            pe_fence_run_job(job);
+            EnterCriticalSection(&g_fence_pool.cs);
+            continue;
+        }
+        if (g_fence_pool.idle_workers >= PE_FENCE_POOL_MAX_IDLE) {
+            if (g_fence_pool.total_workers > 0u) g_fence_pool.total_workers--;
+            LeaveCriticalSection(&g_fence_pool.cs);
+            return 0u;
+        }
+        g_fence_pool.idle_workers++;
+        (void)SleepConditionVariableCS(&g_fence_pool.cv, &g_fence_pool.cs, INFINITE);
+        if (g_fence_pool.idle_workers > 0u) g_fence_pool.idle_workers--;
+    }
+}
+
+HRESULT d3d12_pe_fence_async_wait(ID3D12Fence *const *fences, const UINT64 *vals,
+                                  UINT count, HANDLE ev) {
+    if (!fences || !vals || count == 0u || !ev) return E_INVALIDARG;
+    for (UINT i = 0u; i < count; i++) {
+        if (!d3d12_pe_fence_handle(fences[i])) return E_INVALIDARG;
+    }
+    pe_fence_wait_job_t *job = (pe_fence_wait_job_t *)bs_wine_patron_calloc(1u, sizeof(*job));
+    if (!job) return E_OUTOFMEMORY;
+    job->count = count;
+    if (count == 1u) {
+        job->inline_fence = fences[0];
+        job->inline_val   = vals[0];
+        job->fences       = &job->inline_fence;
+        job->vals         = &job->inline_val;
+    } else {
+        job->fences = (ID3D12Fence **)bs_wine_patron_calloc(count, sizeof(ID3D12Fence *));
+        job->vals   = (UINT64 *)bs_wine_patron_calloc(count, sizeof(UINT64));
+        if (!job->fences || !job->vals) {
+            bs_wine_patron_free(job->fences);
+            bs_wine_patron_free(job->vals);
+            bs_wine_patron_free(job);
+            return E_OUTOFMEMORY;
+        }
+        for (UINT i = 0u; i < count; i++) {
+            job->fences[i] = fences[i];
+            job->vals[i]   = vals[i];
+        }
+    }
+    HANDLE dup = NULL;
+    HANDLE cur_proc = GetCurrentProcess();
+    if (DuplicateHandle(cur_proc, ev, cur_proc, &dup, EVENT_MODIFY_STATE, FALSE, 0) && dup) {
+        job->ev      = dup;
+        job->owns_ev = 1u;
+    } else {
+        job->ev      = ev;
+        job->owns_ev = 0u;
+    }
+    for (UINT i = 0u; i < count; i++) (void)job->fences[i]->lpVtbl->AddRef(job->fences[i]);
+
+    pe_fence_pool_ensure_init();
+    EnterCriticalSection(&g_fence_pool.cs);
+    if (g_fence_pool.idle_workers > g_fence_pool.queued_jobs) {
+        if (g_fence_pool.tail) g_fence_pool.tail->next = job;
+        else                   g_fence_pool.head       = job;
+        g_fence_pool.tail = job;
+        g_fence_pool.queued_jobs++;
+        WakeConditionVariable(&g_fence_pool.cv);
+        LeaveCriticalSection(&g_fence_pool.cs);
+        return S_OK;
+    }
+    g_fence_pool.total_workers++;
+    LeaveCriticalSection(&g_fence_pool.cs);
+
+    HANDLE th = CreateThread(NULL, 0u, pe_fence_pool_worker, job, 0u, NULL);
+    if (th) {
+        (void)CloseHandle(th);
+        return S_OK;
+    }
+    EnterCriticalSection(&g_fence_pool.cs);
+    if (g_fence_pool.total_workers > 0u) g_fence_pool.total_workers--;
+    LeaveCriticalSection(&g_fence_pool.cs);
+    pe_fence_run_job(job);
+    return S_OK;
+}
+
 static HRESULT STDMETHODCALLTYPE fn_set_event(ID3D12Fence1 *This, UINT64 val, HANDLE ev) {
     d3d12_pe_fence_t *f = (d3d12_pe_fence_t *)This;
     if (ev) {
@@ -527,10 +677,10 @@ static HRESULT STDMETHODCALLTYPE fn_set_event(ID3D12Fence1 *This, UINT64 val, HA
             (void)SetEvent(ev);
             return S_OK;
         }
+        ID3D12Fence *f_ptr = (ID3D12Fence *)This;
+        return d3d12_pe_fence_async_wait(&f_ptr, &val, 1u, ev);
     }
-    HRESULT hr = (HRESULT)Vkd3dRpcFenceWait(f->handle, val);
-    if (SUCCEEDED(hr) && ev) (void)SetEvent(ev);
-    return hr;
+    return (HRESULT)Vkd3dRpcFenceWait(f->handle, val);
 }
 static HRESULT STDMETHODCALLTYPE fn_signal(ID3D12Fence1 *This, UINT64 val) {
     return (HRESULT)Vkd3dRpcFenceSignalCpu(((d3d12_pe_fence_t *)This)->handle, val);
