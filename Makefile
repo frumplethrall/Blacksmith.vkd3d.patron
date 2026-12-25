@@ -146,10 +146,16 @@ $(BUNDLE_BIN): $(OBJS) $(ENTRY_OBJ) $(BS_SDK_HOST_LIB_MK) $(WINE_PE_DLLS) $(WINE
 		$(if $(WINE_PE_DLLS),--wine-dir "$(BUILD)/wine" --wine-conf "$(WINE_GEN_MANIFEST)")
 	@rm -f "$(OBJ)/$(PATRON_NAME).bin"
 
-$(BUNDLE_NATIVE): $(BUNDLE_BIN) $(NATIVE_DYLIB)
-	@mkdir -p "$(BUNDLE)/Contents/Frameworks"
+$(BUNDLE_NATIVE): $(BUNDLE_BIN) $(NATIVE_DYLIB) LICENSE VKD3D_PROTON_COPYING.txt DXIL_SPIRV_LICENSE.txt
+	@mkdir -p "$(BUNDLE)/Contents/Frameworks" "$(BUNDLE)/Contents/Resources/licenses"
 	@cp "$(NATIVE_DYLIB)" "$(BUNDLE_NATIVE)"
 	@chmod 755 "$(BUNDLE_NATIVE)"
+	@cp LICENSE "$(BUNDLE)/Contents/Resources/licenses/PATRON_MIT_LICENSE.txt"
+	@cp VKD3D_PROTON_COPYING.txt "$(BUNDLE)/Contents/Resources/licenses/VKD3D_PROTON_COPYING.txt"
+	@cp DXIL_SPIRV_LICENSE.txt "$(BUNDLE)/Contents/Resources/licenses/DXIL_SPIRV_LICENSE.txt"
+	@if [ -f "$(VKD3D_UPSTREAM_SRC)/LICENSE" ]; then \
+		cp "$(VKD3D_UPSTREAM_SRC)/LICENSE" "$(BUNDLE)/Contents/Resources/licenses/VKD3D_PROTON_LGPL21_LICENSE.txt"; \
+	fi
 	@codesign --force --sign - "$(BUNDLE_NATIVE)" >/dev/null 2>&1
 	@codesign --force --sign - "$(BUNDLE)" >/dev/null 2>&1
 
