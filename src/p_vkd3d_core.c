@@ -13,6 +13,7 @@
 #include "bs_abi_patron_services.h"
 #include "p_vkd3d_contract.h"
 #include "p_vkd3d_loader.h"
+#include "p_vkd3d_rpc_pod.h"
 #include "p_vkd3d_session.h"
 #include "vkd3d_wine_host.h"
 
@@ -31,7 +32,13 @@
 #define P_PATRON_VERSION_STR "0.1.1.1"
 #endif
 
+#define P_VKD3D_HR_OK          0
+#define P_VKD3D_HR_INVALIDARG  ((int32_t)0x80070057u)
+#define P_VKD3D_HR_UNSUPPORTED ((int32_t)0x887A0004u)
+#define P_VKD3D_VK_API_1_3     0x00403000u
+
 enum {
+    P_VKD3D_RPC_OP_GET_INFO         = 1u,
     P_VKD3D_RPC_OP_SWAPCHAIN_CREATE = 33u,
     P_VKD3D_RPC_OP_SWAPCHAIN_RESIZE = 37u,
 };
@@ -46,6 +53,7 @@ typedef struct p_vkd3d_ctx {
     uint32_t                  wine_rpc_ready;
     p_vkd3d_service_v1_t      service;
     bs_guest_rpc_service_v1_t guest_rpc;
+    p_vkd3d_wine_rpc_t        probe_rpc;
     p_vkd3d_wine_rpc_t        wine_rpc;
 } p_vkd3d_ctx_t;
 
@@ -95,7 +103,6 @@ static int vkd3d_ensure_backend_bound(p_vkd3d_ctx_t *c) {
         __atomic_store_n(&c->loader_holds_env, 1u, __ATOMIC_RELEASE);
         bs_lock_unlock(&c->lock);
     }
-    vkd3d_announce_active_patron(c);
     return P_VKD3D_OK;
 }
 
@@ -234,6 +241,64 @@ static int svc_swapchain_resize(void *vctx, p_vkd3d_swapchain_t *sc, uint32_t wi
     return rc;
 }
 
+/* ---- Lightweight Guest Probe Handler (Zero Native dlopen / Persistent VkInstance) ---- */
+
+static size_t vkd3d_append_cstr(char *dst, size_t pos, size_t cap, const char *src) {
+    if (!dst || cap == 0u || !src) return pos;
+    while (*src != '\0' && pos + 1u < cap) {
+        dst[pos++] = *src++;
+    }
+    dst[pos] = '\0';
+    return pos;
+}
+
+static int core_op_get_info(void *vctx, void *info_buf, uint32_t info_cap, int32_t *out_ret) {
+    p_vkd3d_ctx_t *c = (p_vkd3d_ctx_t *)vctx;
+    if (!c || !out_ret) return BS_FORGE_ERR_INVALID;
+    if (!info_buf || info_cap < (uint32_t)sizeof(p_vkd3d_rpc_info_t)) {
+        *out_ret = P_VKD3D_HR_INVALIDARG;
+        return BS_FORGE_OK;
+    }
+
+    p_vkd3d_status_t st;
+    (void)bs_mem_zero(NULL, &st, sizeof(st));
+    p_vkd3d_session_fill_status(c->session, vkd3d_lookup_vk(c), &st);
+    if (!st.vk_bridge_ready || st.vk_api_version < P_VKD3D_VK_API_1_3 ||
+        (st.vk_vkd3d_ext_mask & P_VKD3D_EXT_ALL_REQUIRED) != P_VKD3D_EXT_ALL_REQUIRED ||
+        !p_vkd3d_loader_has_runtime(c->loader)) {
+        (void)bs_mem_zero(NULL, info_buf, sizeof(p_vkd3d_rpc_info_t));
+        *out_ret = P_VKD3D_HR_UNSUPPORTED;
+        return BS_FORGE_OK;
+    }
+
+    p_vkd3d_rpc_info_t info;
+    (void)bs_mem_zero(NULL, &info, sizeof(info));
+    info.pod_version    = P_VKD3D_RPC_POD_VER;
+    info.vk_api_version = st.vk_api_version;
+
+    const bs_forge_temper_service_v1_t *temper = bs_forge_lookup_temper_v1(&c->svc);
+    if (temper && temper->profile) {
+        const bs_temper_profile_t *tp = temper->profile;
+        info.temper_present    = 1u;
+        info.temper_overridden = tp->is_overridden;
+        info.gpu_family        = tp->apple_gpu_family;
+        info.feature_mask      = (uint32_t)(tp->hw_features & 0xFFFFFFFFull);
+        info.max_tex_2d        = tp->max_tex_dim_2d;
+        info.max_buffer_bytes  = tp->max_buffer_bytes;
+        info.unified_mem_bytes = tp->phys_mem_bytes;
+        (void)vkd3d_append_cstr(info.chip_name, 0u, sizeof(info.chip_name), tp->chip_name);
+        size_t p = vkd3d_append_cstr(info.device_name, 0u, sizeof(info.device_name), "Blacksmith ");
+        p = vkd3d_append_cstr(info.device_name, p, sizeof(info.device_name), tp->chip_name);
+        p = vkd3d_append_cstr(info.device_name, p, sizeof(info.device_name), " (");
+        p = vkd3d_append_cstr(info.device_name, p, sizeof(info.device_name),
+                              tp->gpu_arch[0] ? tp->gpu_arch : "Metal 4");
+        (void)vkd3d_append_cstr(info.device_name, p, sizeof(info.device_name), ")");
+    }
+    (void)bs_mem_copy(NULL, info_buf, info_cap, &info, sizeof(info));
+    *out_ret = P_VKD3D_HR_OK;
+    return BS_FORGE_OK;
+}
+
 /* ---- Published "guest.rpc.d3d12" Guest RPC Service (backed by bs-patron-winegen) ---- */
 
 static int guest_rpc_call(void *vctx, uint32_t sub_op, const void *in_buf, uint32_t in_len,
@@ -241,6 +306,10 @@ static int guest_rpc_call(void *vctx, uint32_t sub_op, const void *in_buf, uint3
     if (out_len) *out_len = 0u;
     p_vkd3d_ctx_t *c = (p_vkd3d_ctx_t *)vctx;
     if (!c) return BS_FORGE_ERR_INVALID;
+    if (sub_op == P_VKD3D_RPC_OP_GET_INFO && c->probe_rpc.service.call) {
+        return c->probe_rpc.service.call(c->probe_rpc.service.ctx, sub_op,
+                                         in_buf, in_len, out_buf, out_cap, out_len);
+    }
     if (vkd3d_ensure_wine_rpc_bound(c) != P_VKD3D_OK || !c->wine_rpc.service.call) {
         return BS_FORGE_ERR_NOENT;
     }
@@ -326,6 +395,11 @@ static int vkd3d_subsys_init(const bs_forge_services_v1_t *svc, void **out_ctx) 
     c->service.swapchain_get_current_index = svc_swapchain_get_current_index;
     c->service.swapchain_present           = svc_swapchain_present;
     c->service.swapchain_resize            = svc_swapchain_resize;
+
+    static const p_vkd3d_wine_ops_t kProbeOps = {
+        .Vkd3dRpcGetInfo = core_op_get_info,
+    };
+    p_vkd3d_wine_init_rpc(&c->probe_rpc, &kProbeOps, c);
 
     c->guest_rpc.size        = (uint32_t)sizeof(c->guest_rpc);
     c->guest_rpc.abi_version = BS_GUEST_RPC_ABI_V1;
