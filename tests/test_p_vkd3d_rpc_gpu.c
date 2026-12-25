@@ -13,6 +13,7 @@
 #include "bs_core.h"
 #include "bs_shopkeep_host.h"
 #include "bs_wine_patron_bridge.h"
+#include "p_vkd3d_contract.h"
 #include "p_vkd3d_rpc_pe.h"
 #include "p_vkd3d_rpc_pod.h"
 #include "vkd3d_wine_host.h"
@@ -232,7 +233,9 @@ static void run_rpc_triangle_test(bs_core_t *core, uint64_t dev_h, uint64_t q_h,
     Vkd3dRpcCmdSetRootSig(cl_h, 0u, rs_h);
     Vkd3dRpcCmdSetPso(cl_h, pso_h);
     const float rconsts[2] = { 0.0f, 1.0f };
-    (void)Vkd3dRpcCmdSetRootConsts(cl_h, 0u, 0u, 2u, rconsts, 0u);
+    uint32_t rc_u[2] = { 0u, 0u };
+    (void)bs_mem_copy(NULL, rc_u, sizeof(rc_u), rconsts, sizeof(rconsts));
+    Vkd3dRpcCmdSetRootConsts8(cl_h, (2u << 4u), rc_u[0], rc_u[1], 0u, 0u, 0u, 0u, 0u, 0u);
     Vkd3dRpcCmdIaSetTopology(cl_h, K_TOPO_TRILIST);
     Vkd3dRpcCmdIaSetVb1(cl_h, 0u, vb_va, (uint32_t)sizeof(kVerts), 24u);
     Vkd3dRpcCmdDrawInstanced(cl_h, 3u, 1u, 0u, 0u);
@@ -320,7 +323,7 @@ static void run_rpc_compute_test(bs_core_t *core, uint64_t dev_h, uint64_t q_h,
     Vkd3dRpcCmdSetRootSig(cl_h, 1u, rs_h);
     Vkd3dRpcCmdSetPso(cl_h, cpo_h);
     const uint32_t cvals[2] = { 7u, 0x1000u };
-    (void)Vkd3dRpcCmdSetRootConsts(cl_h, 1u, 0u, 2u, cvals, 0u);
+    Vkd3dRpcCmdSetRootConsts8(cl_h, 1u | (2u << 4u), cvals[0], cvals[1], 0u, 0u, 0u, 0u, 0u, 0u);
     Vkd3dRpcCmdSetRootView(cl_h, 1u, P_VKD3D_ROOT_VIEW_SRV, 1u, in_va);
     Vkd3dRpcCmdSetRootView(cl_h, 1u, P_VKD3D_ROOT_VIEW_UAV, 2u, out_va);
     Vkd3dRpcCmdDispatch(cl_h, kN / 64u, 1u, 1u);
@@ -417,6 +420,148 @@ static void run_rpc_swapchain_test(bs_core_t *core, uint64_t dev_h, uint64_t q_h
     (void)Vkd3dRpcReleaseObj(sc_h);
 }
 
+static void run_rpc_batch_lane1_test(bs_core_t *core, uint64_t dev_h, uint64_t q_h,
+                                     uint64_t al_h, uint64_t cl_h, uint64_t f_h, uint64_t *fval) {
+    const uint32_t kW = 64u, kH = 64u, kPitch = 256u; /* 64 * 4 = 256 (aligned) */
+    test_heap_props_t hp_def = { K_HEAP_DEFAULT, 0u, 0u, 0u, 0u };
+    test_res_desc_t rt_desc;
+    (void)bs_mem_zero(NULL, &rt_desc, sizeof(rt_desc));
+    rt_desc.dimension = K_DIM_TEX2D; rt_desc.width = kW; rt_desc.height = kH;
+    rt_desc.depth_or_array = 1u; rt_desc.mip_levels = 1u; rt_desc.format = K_FMT_BGRA8;
+    rt_desc.sample_count = 1u; rt_desc.layout = K_LAYOUT_UNKNOWN; rt_desc.flags = K_RES_FLAG_RT;
+
+    uint64_t rt0_h = 0ull, rt1_h = 0ull, dummy_va = 0ull;
+    (void)Vkd3dRpcCreateCommittedRes(dev_h, &hp_def, 0u, &rt_desc, K_STATE_COMMON, NULL, &rt0_h, &dummy_va);
+    (void)Vkd3dRpcCreateCommittedRes(dev_h, &hp_def, 0u, &rt_desc, K_STATE_COMMON, NULL, &rt1_h, &dummy_va);
+
+    uint64_t rtv_dh = 0ull, rtv_cpu = 0ull, rtv_gpu = 0ull;
+    uint32_t rtv_inc = 0u;
+    (void)Vkd3dRpcCreateDescHeap(dev_h, K_DESC_RTV, 2u, 0u, 0u, &rtv_dh, &rtv_cpu, &rtv_gpu, &rtv_inc);
+    (void)Vkd3dRpcCreateView(dev_h, rt0_h, 0ull, rtv_cpu, P_VKD3D_VIEW_RTV, NULL, 0u);
+    (void)Vkd3dRpcCreateView(dev_h, rt1_h, 0ull, rtv_cpu + rtv_inc, P_VKD3D_VIEW_RTV, NULL, 0u);
+
+    uint64_t cbv_dh = 0ull, cbv_cpu = 0ull, cbv_gpu = 0ull;
+    uint32_t cbv_inc = 0u;
+    (void)Vkd3dRpcCreateDescHeap(dev_h, 0u, 2u, 0u, 0u, &cbv_dh, &cbv_cpu, &cbv_gpu, &cbv_inc);
+
+    uint64_t wbi_va = 0ull;
+    uint64_t wbi_h  = create_buf(dev_h, K_HEAP_DEFAULT, 256u, K_STATE_COPY_DEST, 0u, &wbi_va);
+    uint64_t wrb_h  = create_buf(dev_h, K_HEAP_READBACK, 256u, K_STATE_COPY_DEST, 0u, NULL);
+    uint64_t trb_h  = create_buf(dev_h, K_HEAP_READBACK, (uint64_t)kPitch * kH, K_STATE_COPY_DEST, 0u, NULL);
+
+    (void)Vkd3dRpcResetAllocator(al_h);
+
+    /* Batch purity gate: record all new Lane 1 ops with ZERO sync flushes! */
+    uint32_t p0 = 0u, f0 = 0u, s0 = 0u, p1 = 0u, f1 = 0u, s1 = 0u;
+    bs_pe_sim_get_stats(&p0, &f0, &s0);
+
+    Vkd3dRpcCreateCbv(dev_h, cbv_cpu, 1u, wbi_va, 256u);
+    Vkd3dRpcCopyDescsSimple(dev_h, 1u, cbv_cpu + cbv_inc, cbv_cpu, 0u);
+    Vkd3dRpcCmdReset(cl_h, al_h, 0ull);
+    Vkd3dRpcCmdBarrierTransition(cl_h, rt0_h, K_ALL_SUBRES, K_STATE_COMMON, K_STATE_RT, P_VKD3D_BARRIER_DEFER_BIT);
+    Vkd3dRpcCmdBarrierTransition(cl_h, rt1_h, K_ALL_SUBRES, K_STATE_COMMON, K_STATE_RT, 0u);
+    Vkd3dRpcCmdDiscardRes(cl_h, rt0_h, 0u, 0u, 0u);
+    Vkd3dRpcCmdOmSetRts8(cl_h, 2u, rtv_cpu, rtv_cpu + rtv_inc, 0ull, 0ull, 0ull, 0ull, 0ull, 0ull, 0ull);
+    /* Native BeginRenderPass: RT0 CLEAR(0.25, 0.50, 0.75, 1.0) -> PRESERVE; RT1 DISCARD -> DISCARD */
+    Vkd3dRpcCmdBeginRpRt(cl_h, 0u | (2u << 4u) | (1u << 8u), rtv_cpu, K_FMT_BGRA8, 0.25f, 0.50f, 0.75f, 1.0f);
+    Vkd3dRpcCmdBeginRpRt(cl_h, 1u | (0u << 4u) | (0u << 8u), rtv_cpu + rtv_inc, 0u, 0.0f, 0.0f, 0.0f, 0.0f);
+    Vkd3dRpcCmdBeginRpCommit(cl_h, 0u);
+    Vkd3dRpcCmdEndRp(cl_h);
+    Vkd3dRpcCmdWriteBufImm1(cl_h, wbi_va + 0ull, 0xCAFE1234u, 0u);
+    Vkd3dRpcCmdWriteBufImm1(cl_h, wbi_va + 4ull, 0xDEADBEEFu, 2u);
+    Vkd3dRpcCmdBarrierTransition(cl_h, wbi_h, K_ALL_SUBRES, K_STATE_COPY_DEST, K_STATE_COPY_SRC, P_VKD3D_BARRIER_DEFER_BIT);
+    Vkd3dRpcCmdBarrierTransition(cl_h, rt0_h, K_ALL_SUBRES, K_STATE_RT, K_STATE_COPY_SRC, 0u);
+    Vkd3dRpcCmdCopyBuffer(cl_h, wrb_h, 0ull, wbi_h, 0ull, 256u);
+
+    bs_pe_sim_get_stats(&p1, &f1, &s1);
+
+    p_vkd3d_rpc_tex_loc_t dst_loc, src_loc;
+    (void)bs_mem_zero(NULL, &dst_loc, sizeof(dst_loc));
+    (void)bs_mem_zero(NULL, &src_loc, sizeof(src_loc));
+    dst_loc.res_h = trb_h; dst_loc.type = 1u;
+    dst_loc.footprint_format = K_FMT_BGRA8; dst_loc.footprint_width = kW;
+    dst_loc.footprint_height = kH; dst_loc.footprint_depth = 1u; dst_loc.footprint_row_pitch = kPitch;
+    src_loc.res_h = rt0_h; src_loc.type = 0u;
+    int32_t cthr = Vkd3dRpcCmdCopyTexture(cl_h, &dst_loc, 0u, 0u, 0u, &src_loc, NULL);
+    Vkd3dRpcCmdClose(cl_h);
+
+    int wrc = (cthr >= 0) ? exec_and_wait(q_h, cl_h, f_h, fval) : -1;
+
+    uint32_t wbi_got[2] = { 0u, 0u };
+    uint64_t wrb_ptr = 0ull;
+    if (Vkd3dRpcResMap(wrb_h, 0u, 1u, 0ull, 256u, &wrb_ptr) >= 0 && wrb_ptr) {
+        const uint32_t *wp = (const uint32_t *)(uintptr_t)wrb_ptr;
+        wbi_got[0] = wp[0]; wbi_got[1] = wp[1];
+        (void)Vkd3dRpcResUnmap(wrb_h, 0u, 1u, 0ull, 0ull);
+    }
+
+    uint8_t px_rgb[3] = { 0u, 0u, 0u };
+    uint64_t trb_ptr = 0ull;
+    if (Vkd3dRpcResMap(trb_h, 0u, 1u, 0ull, (uint64_t)kPitch * kH, &trb_ptr) >= 0 && trb_ptr) {
+        const uint8_t *tp = (const uint8_t *)(uintptr_t)trb_ptr + 8u * kPitch + 8u * 4u;
+        px_rgb[0] = tp[2]; px_rgb[1] = tp[1]; px_rgb[2] = tp[0];
+        (void)Vkd3dRpcResUnmap(trb_h, 0u, 1u, 0ull, 0ull);
+    }
+
+    uint64_t non_lag = 0ull, faults = core_faults(core, &non_lag);
+    CHECK(wrc == 0 && (s1 - s0) == 0u && (f1 - f0) == 0u && (p1 - p0) == 16u &&
+          wbi_got[0] == 0xCAFE1234u && wbi_got[1] == 0xDEADBEEFu &&
+          px_rgb[0] >= 60u && px_rgb[0] <= 68u &&
+          px_rgb[1] >= 124u && px_rgb[1] <= 132u &&
+          px_rgb[2] >= 187u && px_rgb[2] <= 195u &&
+          faults == 0ull && non_lag == 0ull,
+          "R8 Lane1 pure-batch (0 sync, %u cmds) WBI=(0x%x,0x%x) BeginRP=(%u,%u,%u) faults=%llu",
+          (p1 - p0), wbi_got[0], wbi_got[1], px_rgb[0], px_rgb[1], px_rgb[2],
+          (unsigned long long)non_lag);
+
+    /* R8b: Deferred valid barrier must flush before a non-deferred invalid-handle tail clears stage.
+     * Barrier 0 carries an invalid D3D12 StateBefore (0x00800000u) on a valid handle with DEFER_BIT:
+     * if flushed to vkd3d-proton before Barrier 1 fails !res, cl_b is marked invalid and skipped
+     * (wrb remains 0); if silently dropped by cl_stage_clear_bars, cl_b wrongly writes 0xCAFEBABEu. */
+    {
+        uint64_t cl_b = 0ull;
+        (void)Vkd3dRpcResetAllocator(al_h);
+        (void)Vkd3dRpcCreateCmdList(dev_h, 0u, K_CL_DIRECT, al_h, 0ull, &cl_b);
+        uint64_t zp = 0ull;
+        if (Vkd3dRpcResMap(wrb_h, 0u, 1u, 0ull, 256u, &zp) >= 0 && zp) {
+            (void)bs_mem_zero(NULL, (void *)(uintptr_t)zp, 256u);
+            (void)Vkd3dRpcResUnmap(wrb_h, 0u, 1u, 0ull, 0ull);
+        }
+        if (cl_b) {
+            Vkd3dRpcCmdBarrierTransition(cl_b, wbi_h, K_ALL_SUBRES, K_STATE_COPY_SRC, K_STATE_COPY_DEST, 0u);
+            Vkd3dRpcCmdWriteBufImm1(cl_b, wbi_va + 0ull, 0xCAFEBABEu, 0u);
+            Vkd3dRpcCmdBarrierTransition(cl_b, wbi_h, K_ALL_SUBRES, K_STATE_COPY_DEST, K_STATE_COPY_SRC, 0u);
+            Vkd3dRpcCmdCopyBuffer(cl_b, wrb_h, 0ull, wbi_h, 0ull, 256u);
+            Vkd3dRpcCmdBarrierTransition(cl_b, wbi_h, K_ALL_SUBRES, 0x00800000u, K_STATE_COPY_DEST,
+                                         P_VKD3D_BARRIER_DEFER_BIT);
+            Vkd3dRpcCmdBarrierTransition(cl_b, 0xDEADBEEFull, K_ALL_SUBRES, K_STATE_COPY_DEST,
+                                         K_STATE_COPY_SRC, 0u);
+            /* Flush Batch 1 (where 0xDEADBEEF returns error and aborts batch tail) before Close. */
+            uint64_t r8b_flush = 0ull;
+            (void)Vkd3dRpcFenceGetValue(f_h, &r8b_flush);
+            Vkd3dRpcCmdClose(cl_b);
+            (void)exec_and_wait(q_h, cl_b, f_h, fval);
+            (void)Vkd3dRpcReleaseObj(cl_b);
+        }
+        uint32_t r8b_got = 0xFFFFFFFFu;
+        uint64_t rp = 0ull;
+        if (Vkd3dRpcResMap(wrb_h, 0u, 1u, 0ull, 256u, &rp) >= 0 && rp) {
+            r8b_got = ((const uint32_t *)(uintptr_t)rp)[0];
+            (void)Vkd3dRpcResUnmap(wrb_h, 0u, 1u, 0ull, 0ull);
+        }
+        CHECK(cl_b != 0ull && r8b_got == 0u,
+              "R8b Deferred valid barrier flushed before !defer invalid-handle tail (rb=0x%x)", r8b_got);
+    }
+
+    (void)Vkd3dRpcReleaseObj(trb_h);
+    (void)Vkd3dRpcReleaseObj(wrb_h);
+    (void)Vkd3dRpcReleaseObj(wbi_h);
+    (void)Vkd3dRpcReleaseObj(cbv_dh);
+    (void)Vkd3dRpcReleaseObj(rtv_dh);
+    (void)Vkd3dRpcReleaseObj(rt1_h);
+    (void)Vkd3dRpcReleaseObj(rt0_h);
+}
+
 int main(int argc, char **argv) {
     const char *vkd3d_path = (argc > 1) ? argv[1] : "build/vkd3d.patron";
     const char *vk_path    = (argc > 2) ? argv[2] : "../vk.patron/build/vk.patron";
@@ -444,17 +589,40 @@ int main(int argc, char **argv) {
     /* Wire bs-patron-winegen's generated PE stub straight to the live capability. */
     bs_pe_sim_attach(rpc);
 
-    /* R1: GET_INFO + Temper live */
+    /* R1: GET_INFO + Temper live without spinning up native runtime or persistent VkInstance */
+    p_vkd3d_service_v1_t *vkd3d =
+        (p_vkd3d_service_v1_t *)bs_host_lookup_service(host, P_VKD3D_SERVICE_NAME);
     p_vkd3d_rpc_info_t info;
     (void)bs_mem_zero(NULL, &info, sizeof(info));
     int32_t ihr = Vkd3dRpcGetInfo(&info, (uint32_t)sizeof(info));
+    p_vkd3d_status_t st_probe;
+    (void)bs_mem_zero(NULL, &st_probe, sizeof(st_probe));
+    if (vkd3d) (void)vkd3d->get_status(vkd3d->ctx, &st_probe);
     CHECK(ihr >= 0 && info.pod_version == P_VKD3D_RPC_POD_VER &&
           info.temper_present == 1u && info.gpu_family >= 7u && info.chip_name[0] != '\0' &&
           info.max_buffer_bytes > 0ull && info.unified_mem_bytes > 0ull &&
-          info.vk_api_version >= 0x00403000u,
-          "R1 Vkd3dRpcGetInfo + Temper live ('%s' Apple%u ram=%lluGB vk=0x%x)",
+          info.vk_api_version >= 0x00403000u &&
+          vkd3d != NULL && st_probe.vk_bridge_ready == 1u &&
+          st_probe.vk_session_active == 0u && st_probe.backend_loaded == 0u &&
+          st_probe.active_devices == 0u,
+          "R1 Vkd3dRpcGetInfo + Temper live lightweight ('%s' Apple%u ram=%lluGB vk=0x%x active=%u loaded=%u)",
           info.chip_name, info.gpu_family, (unsigned long long)(info.unified_mem_bytes >> 30),
-          info.vk_api_version);
+          info.vk_api_version, st_probe.vk_session_active, st_probe.backend_loaded);
+
+    /* R1b: Missing native runtime fails closed on Vkd3dRpcGetInfo with zero backend bind */
+    if (vkd3d) {
+        (void)vkd3d->set_runtime_dir(vkd3d->ctx, "/tmp/bs_vkd3d_missing_runtime");
+        p_vkd3d_rpc_info_t miss_info;
+        (void)bs_mem_zero(NULL, &miss_info, sizeof(miss_info));
+        int32_t mhr0 = Vkd3dRpcGetInfo(&miss_info, (uint32_t)sizeof(miss_info));
+        p_vkd3d_status_t st_miss;
+        (void)bs_mem_zero(NULL, &st_miss, sizeof(st_miss));
+        (void)vkd3d->get_status(vkd3d->ctx, &st_miss);
+        (void)vkd3d->set_runtime_dir(vkd3d->ctx, NULL);
+        CHECK(mhr0 < 0 && st_miss.vk_session_active == 0u && st_miss.backend_loaded == 0u,
+              "R1b Vkd3dRpcGetInfo fails closed when runtime dir missing (hr=0x%x active=%u loaded=%u)",
+              (unsigned)mhr0, st_miss.vk_session_active, st_miss.backend_loaded);
+    }
 
     /* R2: CreateDevice + CheckFeatureSupport + GetCopyableFootprints + GetResAllocInfo */
     uint64_t dev_h = 0ull;
@@ -538,10 +706,11 @@ int main(int argc, char **argv) {
     (void)Vkd3dRpcReleaseObj(def_h);
     (void)Vkd3dRpcReleaseObj(up_h);
 
-    /* R4, R5, R6: DXIL Graphics Triangle, DXIL Compute, SwapChain */
+    /* R4, R5, R6, R8: DXIL Graphics Triangle, DXIL Compute, SwapChain, Lane 1 Batch Purity */
     run_rpc_triangle_test(core, dev_h, q_h, al_h, cl_h, f_h, &fval);
     run_rpc_compute_test(core, dev_h, q_h, al_h, cl_h, f_h, &fval);
     run_rpc_swapchain_test(core, dev_h, q_h, al_h, cl_h, f_h, &fval);
+    run_rpc_batch_lane1_test(core, dev_h, q_h, al_h, cl_h, f_h, &fval);
 
     /* R7: Stale-handle / wrong-kind rejection + intentional unreleased-object teardown safety */
     int32_t stale_hr = Vkd3dRpcReleaseObj(up_h); /* already released in R3 */

@@ -285,7 +285,7 @@ $(BUILD)/test_p_vkd3d_d3d12_gpu: tests/test_p_vkd3d_d3d12_gpu.c tests/test_d3d12
 
 test-d3d12: all $(BUILD)/test_p_vkd3d_d3d12_gpu
 	@test -d "$(VK_PATRON)" || { echo "[SKIP] vk.patron not found at $(VK_PATRON)"; exit 0; }
-	BS_CORE_STRICT=1 MTL_DEBUG_LAYER=1 VKD3D_DEBUG=warn VKD3D_SHADER_CACHE_PATH=0 $(BUILD)/test_p_vkd3d_d3d12_gpu $(BUNDLE) "$(VK_PATRON)"
+	BLACKSMITH_VKD3D_DIR="$(abspath $(BUNDLE)/Contents/Frameworks)" BS_CORE_STRICT=1 MTL_DEBUG_LAYER=1 VKD3D_DEBUG=warn VKD3D_SHADER_CACHE_PATH=0 $(BUILD)/test_p_vkd3d_d3d12_gpu $(BUNDLE) "$(VK_PATRON)"
 
 $(OBJ)/test_vkd3d_wine_pe.o: $(WINE_GEN_PE_C) include/p_vkd3d_rpc_pe.h tests/pe_sim/bs_wine_patron_bridge.h | $(OBJ)
 	$(BS_CC) $(BS_HOST_CFLAGS) -Itests/pe_sim -include include/p_vkd3d_rpc_pe.h -c $(WINE_GEN_PE_C) -o $@
@@ -295,7 +295,7 @@ $(BUILD)/test_p_vkd3d_rpc_gpu: tests/test_p_vkd3d_rpc_gpu.c tests/pe_sim/bs_wine
 
 test-rpc: all $(BUILD)/test_p_vkd3d_rpc_gpu
 	@test -d "$(VK_PATRON)" || { echo "[SKIP] vk.patron not found at $(VK_PATRON)"; exit 0; }
-	BS_CORE_STRICT=1 MTL_DEBUG_LAYER=1 VKD3D_DEBUG=warn VKD3D_SHADER_CACHE_PATH=0 $(BUILD)/test_p_vkd3d_rpc_gpu $(BUNDLE) "$(VK_PATRON)"
+	BLACKSMITH_VKD3D_DIR="$(abspath $(BUNDLE)/Contents/Frameworks)" BS_CORE_STRICT=1 MTL_DEBUG_LAYER=1 VKD3D_DEBUG=warn VKD3D_SHADER_CACHE_PATH=0 $(BUILD)/test_p_vkd3d_rpc_gpu $(BUNDLE) "$(VK_PATRON)"
 
 BLACKSMITH_RUNTIME  ?= $(HOME)/Library/Application Support/Blacksmith/Runtime
 BLACKSMITH_WINE_APP ?= $(shell for p in "$(HOME)/Library/Application Support/Blacksmith/Runners/BlacksmithWINE.app" "$(abspath $(CURDIR)/../..)/BlacksmithWINE.app"; do [ -d "$$p" ] && { printf '%s' "$$p"; break; }; done)
