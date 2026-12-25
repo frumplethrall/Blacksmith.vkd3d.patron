@@ -1,43 +1,36 @@
 # Blacksmith VKD3D-Proton Patron (`frumplethrall/Blacksmith.vkd3d.patron`)
 
-The **VKD3D-Proton Patron (`vkd3d.patron`)** runs **Direct3D 12** Windows games on Apple Silicon by wrapping a native macOS arm64 build of **vkd3d-proton 3.2.0** directly over `vk.patron`'s borrowed Vulkan 1.4 bridge — bundled with an ARM64EC/x64 `d3d12.dll` Guest RPC bridge and zero external MoltenVK or `libvulkan`.
+[![Latest Release](https://img.shields.io/github/v/release/frumplethrall/Blacksmith.vkd3d.patron?display_name=tag&label=Release)](https://github.com/frumplethrall/Blacksmith.vkd3d.patron/releases/latest)
 
-- **Patron Version:** `0.2.0.0` (Minimum Blacksmith SDK: `0.4.4.0`, `sdk_abi = 1`)
-- **Provides:** `driver.d3d12`, `guest.rpc.d3d12` (`BS_CAP_PRIO_BUILTIN`, cleanly overridable by a future native D3D12 Patron)
+**Blacksmith VKD3D-Proton Patron (`vkd3d.patron`)** runs Direct3D 12 Windows titles on Apple Silicon by hosting a native macOS arm64 build of **VKD3D-Proton** directly over [Blacksmith's Vulkan 1.4 Patron](https://github.com/frumplethrall/Blacksmith.vk.patron)—bundled with an ARM64EC and x64 `d3d12.dll` guest bridge and zero MoltenVK or external Vulkan loader.
+
+Because `vkd3d.patron` registers Direct3D 12 through Blacksmith's capability system, it remains cleanly replaceable by a future native Direct3D 12 Patron without changing game prefixes or the core engine.
+
+- **Capabilities Provided:** `driver.d3d12`, `guest.rpc.d3d12`
 - **Requires:** `driver.vk` ([Blacksmith.vk.patron](https://github.com/frumplethrall/Blacksmith.vk.patron))
-- **Bundled Wine Payload:** `arm64ec/d3d12.dll`, `x64/d3d12.dll` (`wine_override = native`)
-- **Category:** Graphics Driver *(Recommended)*
+- **License:** [MIT License](LICENSE) for Patron host/bridge code; **LGPL-2.1-or-later** for `vkd3d-proton` patches and `Frameworks/libvkd3d_native.dylib` (see [Licensing](#licensing))
 
 ---
 
-## How `vkd3d.patron` Works
+## How It Works
 
 ```mermaid
 flowchart LR
-    GAME["Windows Direct3D 12 Game\n(64-bit x64 / ARM64EC)"]
+    Game["Windows Direct3D 12 Game\n(64-bit x64 / ARM64EC)"]
     DLL["Bundled d3d12.dll\n(Wine Guest RPC Bridge)"]
-    ING["Shopkeep Ingress\n(guest.rpc.d3d12)"]
-    PAT["vkd3d.patron (MH_BUNDLE)\n+ Frameworks/libvkd3d_native.dylib (vkd3d-proton 3.2.0)"]
-    VKP["vk.patron (driver.vk)\nBorrowed Khronos Vulkan 1.4 -> Metal 4"]
+    Ing["Shopkeep Ingress\n(Guest Direct3D 12 Channel)"]
+    Pat["vkd3d.patron (MH_BUNDLE)\nIsolated Native VKD3D-Proton Backend"]
+    VKP["vk.patron (driver.vk)\nShared Vulkan 1.4 → Metal 4"]
 
-    GAME --> DLL
-    DLL --> ING
-    ING --> PAT
-    PAT -->|"Borrowed Vulkan Bridge"| VKP
+    Game --> DLL
+    DLL --> Ing
+    Ing --> Pat
+    Pat -->|"Shared Vulkan Bridge"| VKP
 ```
 
-### Self-Contained Apple Bundle Layout
-```text
-vkd3d.patron/
-  Contents/
-    Info.plist
-    MacOS/vkd3d                         # Pure-C23 MH_BUNDLE (1 export, 0 frameworks, 0 globals)
-    Frameworks/libvkd3d_native.dylib    # Quarantined vkd3d-proton 3.2.0 arm64 backend (1 export)
-    Resources/
-      manifest.conf                     # Static zero-dlopen metadata & Wine staging rules
-      wine/arm64ec/d3d12.dll            # Native ARM64EC Wine PE bridge
-      wine/x64/d3d12.dll                # x64 Wine PE bridge
-```
+- **Guest Bridge (`d3d12.dll`):** Stages native ARM64EC and x64 `d3d12.dll` shims into the Wine prefix at launch and streams Direct3D 12 commands over Blacksmith's guest RPC channel, unwinding cleanly on exit.
+- **Quarantined Native Backend:** Keeps the upstream VKD3D-Proton arm64 dynamic library isolated inside the `.patron` bundle behind a single internal boundary so the Patron host remains clean C23 with zero external framework dependencies.
+- **Shared Vulkan Timeline:** Borrows `vk.patron`'s active Vulkan 1.4 device and swapchain directly rather than booting a second graphics stack.
 
 ---
 
