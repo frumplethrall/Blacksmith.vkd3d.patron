@@ -80,6 +80,120 @@ static int exec_and_wait(ID3D12CommandQueue *q, ID3D12GraphicsCommandList *cl,
     return 0;
 }
 
+typedef struct w6c_spin_ctx {
+    volatile LONG *ready;
+    volatile LONG *stop;
+} w6c_spin_ctx_t;
+
+static DWORD WINAPI w6c_spin_worker(LPVOID arg) {
+    w6c_spin_ctx_t *c = (w6c_spin_ctx_t *)arg;
+    InterlockedIncrement(c->ready);
+    volatile uint64_t x = 1ull;
+    while (!InterlockedCompareExchange(c->stop, 0, 0)) {
+        x = x * 6364136223846793005ull + 1ull;
+    }
+    return (DWORD)x;
+}
+
+static int run_w6c_warm_pool_rounds(ID3D12Device *dev, UINT n_blk, UINT n_fst, UINT rounds) {
+    for (UINT r = 0u; r < rounds; r++) {
+        Sleep(20u);
+        ID3D12Fence *af_blk = NULL, *af_fst = NULL;
+        (void)ID3D12Device_CreateFence(dev, 0ull, D3D12_FENCE_FLAG_NONE, &IID_ID3D12Fence, (void **)&af_blk);
+        (void)ID3D12Device_CreateFence(dev, 0ull, D3D12_FENCE_FLAG_NONE, &IID_ID3D12Fence, (void **)&af_fst);
+        HANDLE ev_blk[16], ev_fst[4], spinners[16];
+        volatile LONG ready = 0, stop = 0;
+        w6c_spin_ctx_t sctx = { &ready, &stop };
+        int ok = (af_blk && af_fst);
+        for (UINT i = 0u; i < n_blk; i++) { ev_blk[i] = CreateEventA(NULL, TRUE, FALSE, NULL); if (!ev_blk[i]) ok = 0; }
+        for (UINT i = 0u; i < n_fst; i++) { ev_fst[i] = CreateEventA(NULL, TRUE, FALSE, NULL); if (!ev_fst[i]) ok = 0; }
+        for (UINT i = 0u; i < 16u; i++) spinners[i] = ok ? CreateThread(NULL, 0u, w6c_spin_worker, &sctx, 0u, NULL) : NULL;
+        for (UINT i = 0u; i < 16u; i++) if (!spinners[i]) ok = 0;
+        if (ok) {
+            for (DWORD s = 0u; InterlockedCompareExchange(&ready, 0, 0) < 16 && s < 50000u; s++) SwitchToThread();
+            (void)SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+            for (UINT i = 0u; i < n_blk; i++) if (FAILED(ID3D12Fence_SetEventOnCompletion(af_blk, 1ull, ev_blk[i]))) ok = 0;
+            for (UINT i = 0u; i < n_fst; i++) if (FAILED(ID3D12Fence_SetEventOnCompletion(af_fst, 1ull, ev_fst[i]))) ok = 0;
+            (void)SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
+        }
+        InterlockedExchange(&stop, 1);
+        for (UINT i = 0u; i < 16u; i++) { if (spinners[i]) { (void)WaitForSingleObject(spinners[i], 5000u); CloseHandle(spinners[i]); } }
+        if (ok) {
+            (void)ID3D12Fence_Signal(af_fst, 1ull);
+            if (WaitForMultipleObjects(n_fst, ev_fst, TRUE, 1000u) != WAIT_OBJECT_0) ok = 0;
+        }
+        if (af_blk) (void)ID3D12Fence_Signal(af_blk, 1ull);
+        if (af_fst) (void)ID3D12Fence_Signal(af_fst, 1ull);
+        if (ok && WaitForMultipleObjects(n_blk, ev_blk, TRUE, 5000u) != WAIT_OBJECT_0) ok = 0;
+        for (UINT i = 0u; i < n_blk; i++) if (ev_blk[i]) CloseHandle(ev_blk[i]);
+        for (UINT i = 0u; i < n_fst; i++) if (ev_fst[i]) CloseHandle(ev_fst[i]);
+        if (af_fst) ID3D12Fence_Release(af_fst);
+        if (af_blk) ID3D12Fence_Release(af_blk);
+        if (!ok) return 0;
+    }
+    return 1;
+}
+
+static void run_w6d_barrier_flush_test(ID3D12Device *dev, ID3D12CommandQueue *q,
+                                       ID3D12CommandAllocator *al, ID3D12Fence *fence,
+                                       HANDLE ev, UINT64 *fval,
+                                       ID3D12Resource *wbi_buf, ID3D12Resource *wbi_rb) {
+    uint32_t got[2] = { 0xFFFFFFFFu, 0xFFFFFFFFu };
+    D3D12_RANGE r0 = { 0u, 0u }, wrr = { 0u, 256u };
+    D3D12_GPU_VIRTUAL_ADDRESS va = wbi_buf ? ID3D12Resource_GetGPUVirtualAddress(wbi_buf) : 0ull;
+    for (UINT sub = 0u; wbi_buf && wbi_rb && sub < 2u; sub++) {
+        (void)ID3D12CommandAllocator_Reset(al);
+        ID3D12GraphicsCommandList6 *cl_b = NULL;
+        (void)ID3D12Device_CreateCommandList(dev, 0u, D3D12_COMMAND_LIST_TYPE_DIRECT, al, NULL,
+                                             &IID_ID3D12GraphicsCommandList6, (void **)&cl_b);
+        uint32_t *zp = NULL;
+        if (SUCCEEDED(ID3D12Resource_Map(wbi_rb, 0u, &wrr, (void **)&zp)) && zp) {
+            memset(zp, 0, 256u);
+            ID3D12Resource_Unmap(wbi_rb, 0u, &wrr);
+        }
+        if (cl_b) {
+            D3D12_RESOURCE_BARRIER bp;
+            memset(&bp, 0, sizeof(bp));
+            bp.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            bp.Transition.pResource   = wbi_buf;
+            bp.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            bp.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
+            bp.Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_DEST;
+            ID3D12GraphicsCommandList6_ResourceBarrier(cl_b, 1u, &bp);
+            D3D12_WRITEBUFFERIMMEDIATE_PARAMETER p1 = { va, sub ? 0xCAFE2222u : 0xCAFE1111u };
+            ID3D12GraphicsCommandList6_WriteBufferImmediate(cl_b, 1u, &p1, NULL);
+            bp.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+            bp.Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_SOURCE;
+            ID3D12GraphicsCommandList6_ResourceBarrier(cl_b, 1u, &bp);
+            ID3D12GraphicsCommandList6_CopyBufferRegion(cl_b, wbi_rb, 0ull, wbi_buf, 0ull, 256ull);
+            D3D12_RESOURCE_BARRIER bt[2];
+            memset(bt, 0, sizeof(bt));
+            bt[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            bt[0].Flags = sub ? (D3D12_RESOURCE_BARRIER_FLAGS)0x80000000u : D3D12_RESOURCE_BARRIER_FLAG_NONE;
+            bt[0].Transition.pResource   = wbi_buf;
+            bt[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            bt[0].Transition.StateBefore = (D3D12_RESOURCE_STATES)0x00800000u;
+            bt[0].Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_DEST;
+            bt[1].Type = (D3D12_RESOURCE_BARRIER_TYPE)99;
+            ID3D12GraphicsCommandList6_ResourceBarrier(cl_b, sub ? 1u : 2u, bt);
+            (void)ID3D12GraphicsCommandList6_Reset(cl_b, al, NULL);
+            /* Flush Batch 1 (containing failing Reset on open CL) before Batch 2 runs Close. */
+            (void)ID3D12Fence_GetCompletedValue(fence);
+            (void)ID3D12GraphicsCommandList6_Close(cl_b);
+            (void)exec_and_wait(q, (ID3D12GraphicsCommandList *)cl_b, fence, ev, fval);
+            ID3D12GraphicsCommandList6_Release(cl_b);
+        }
+        const uint32_t *rp = NULL;
+        if (SUCCEEDED(ID3D12Resource_Map(wbi_rb, 0u, &wrr, (void **)&rp)) && rp) {
+            got[sub] = rp[0];
+            ID3D12Resource_Unmap(wbi_rb, 0u, &r0);
+        }
+    }
+    CHECK(got[0] == 0u && got[1] == 0u,
+          "W6d cl_barriers flushes immediately on trailing unknown Type & guest bit-31 (rb1=0x%x rb2=0x%x)",
+          got[0], got[1]);
+}
+
 int main(void) {
     HMODULE h_d3d12 = LoadLibraryA("d3d12.dll");
     CHECK(h_d3d12 != NULL, "W0a LoadLibraryA(d3d12.dll) ok");
@@ -599,6 +713,129 @@ int main(void) {
           rp_px[0] < 40u && rp_px[1] > 210u && rp_px[2] < 70u,
           "W5c CreateCommandList1(CL6) + BeginRenderPass(CLEAR) + EndRenderPass + QueryResolve exact (rgb=%u,%u,%u)",
           rp_px[0], rp_px[1], rp_px[2]);
+
+    /* W6: Async SetEventOnCompletion (warm-pool 1-idle + 20-wait overflow + warm 16-idle)
+     * + Multi-Fence ALL + WriteBufferImmediate + DiscardResource + CreateCBV + CopyDescriptorsSimple */
+    {
+        /* W6c-pre: warm pool with 1 idle worker first so back-to-back af_blk+af_fst tests 1-idle race */
+        int w6c_1idle = 0;
+        {
+            ID3D12Fence *wf = NULL;
+            (void)ID3D12Device_CreateFence(dev, 0ull, D3D12_FENCE_FLAG_NONE, &IID_ID3D12Fence, (void **)&wf);
+            HANDLE wev = CreateEventA(NULL, TRUE, FALSE, NULL);
+            if (wf && wev) {
+                (void)ID3D12Fence_SetEventOnCompletion(wf, 1ull, wev);
+                (void)ID3D12Fence_Signal(wf, 1ull);
+                (void)WaitForSingleObject(wev, 5000u);
+                w6c_1idle = run_w6c_warm_pool_rounds(dev, 1u, 1u, 5u);
+            }
+            if (wev) CloseHandle(wev);
+            if (wf)  ID3D12Fence_Release(wf);
+        }
+        ID3D12Fence *af = NULL, *af2 = NULL;
+        (void)ID3D12Device_CreateFence(dev, 0ull, D3D12_FENCE_FLAG_NONE, &IID_ID3D12Fence, (void **)&af);
+        (void)ID3D12Device_CreateFence(dev, 0ull, D3D12_FENCE_FLAG_NONE, &IID_ID3D12Fence, (void **)&af2);
+        HANDLE aevs[20];
+        int arm_ok = (af != NULL && af2 != NULL);
+        int pre_timeout_ok = 1;
+        for (UINT i = 0u; i < 20u; i++) {
+            aevs[i] = CreateEventA(NULL, TRUE, FALSE, NULL);
+            if (!aevs[i]) { arm_ok = 0; continue; }
+            if (arm_ok && FAILED(ID3D12Fence_SetEventOnCompletion(af, (UINT64)(i + 1u), aevs[i]))) {
+                arm_ok = 0;
+            }
+            if (WaitForSingleObject(aevs[i], 0u) != WAIT_TIMEOUT) pre_timeout_ok = 0;
+        }
+        HANDLE mev = CreateEventA(NULL, TRUE, FALSE, NULL);
+        ID3D12Fence *mf[2] = { af, af2 };
+        UINT64 mv[2] = { 20ull, 7ull };
+        int multi_arm_ok = (main_d8 != NULL && mev != NULL && af != NULL && af2 != NULL &&
+                            SUCCEEDED(ID3D12Device8_SetEventOnMultipleFenceCompletion(
+                                main_d8, mf, mv, 2u, D3D12_MULTIPLE_FENCE_WAIT_FLAG_NONE, mev)));
+        if (multi_arm_ok && WaitForSingleObject(mev, 0u) != WAIT_TIMEOUT) multi_arm_ok = 0;
+
+        /* Signal fence 1 -> all 20 single events must wake, multi-fence must STILL wait on fence 2 */
+        if (af) (void)ID3D12Fence_Signal(af, 20ull);
+        UINT woken = 0u;
+        for (UINT i = 0u; i < 20u; i++) {
+            if (aevs[i] && WaitForSingleObject(aevs[i], 5000u) == WAIT_OBJECT_0) woken++;
+        }
+        int multi_still_waiting = (mev != NULL && WaitForSingleObject(mev, 0u) == WAIT_TIMEOUT);
+        if (af2) (void)ID3D12Fence_Signal(af2, 7ull);
+        int multi_woken = (mev != NULL && WaitForSingleObject(mev, 5000u) == WAIT_OBJECT_0);
+
+        for (UINT i = 0u; i < 20u; i++) { if (aevs[i]) CloseHandle(aevs[i]); }
+        if (mev) CloseHandle(mev);
+        if (af2) ID3D12Fence_Release(af2);
+        if (af)  ID3D12Fence_Release(af);
+
+        CHECK(arm_ok && pre_timeout_ok && woken == 20u &&
+              multi_arm_ok && multi_still_waiting && multi_woken,
+              "W6a Async SetEventOnCompletion(20/20 overflow pool, non-blocking) + MultiFence ALL exact (woken=%u)",
+              woken);
+
+        /* W6b: WriteBufferImmediate + DiscardResource + CreateCBV + CopyDescriptorsSimple */
+        ID3D12Resource *wbi_buf = make_buf(dev, D3D12_HEAP_TYPE_DEFAULT, 256ull,
+                                           D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE);
+        ID3D12Resource *wbi_rb  = make_buf(dev, D3D12_HEAP_TYPE_READBACK, 256ull,
+                                           D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE);
+        D3D12_DESCRIPTOR_HEAP_DESC cdhd = { D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 2u, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0u };
+        ID3D12DescriptorHeap *cdh = NULL;
+        (void)ID3D12Device_CreateDescriptorHeap(dev, &cdhd, &IID_ID3D12DescriptorHeap, (void **)&cdh);
+        UINT cbv_inc = ID3D12Device_GetDescriptorHandleIncrementSize(dev, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        if (cdh && wbi_buf) {
+            D3D12_CPU_DESCRIPTOR_HANDLE c0 = ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(cdh);
+            D3D12_CPU_DESCRIPTOR_HANDLE c1 = { c0.ptr + cbv_inc };
+            D3D12_CONSTANT_BUFFER_VIEW_DESC cbvd = { ID3D12Resource_GetGPUVirtualAddress(wbi_buf), 256u };
+            ID3D12Device_CreateConstantBufferView(dev, &cbvd, c0);
+            ID3D12Device_CopyDescriptorsSimple(dev, 1u, c1, c0, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        }
+        uint32_t wgot[2] = { 0u, 0u };
+        int w6rc = -1;
+        if (cl6 && wbi_buf && wbi_rb && rp_rt) {
+            (void)ID3D12CommandAllocator_Reset(al);
+            (void)ID3D12GraphicsCommandList6_Reset(cl6, al, NULL);
+            ID3D12GraphicsCommandList6_DiscardResource(cl6, (ID3D12Resource *)rp_rt, NULL);
+            D3D12_GPU_VIRTUAL_ADDRESS va = ID3D12Resource_GetGPUVirtualAddress(wbi_buf);
+            D3D12_WRITEBUFFERIMMEDIATE_PARAMETER wp[2] = {
+                { va + 0ull, 0x11223344u },
+                { va + 4ull, 0x55667788u },
+            };
+            D3D12_WRITEBUFFERIMMEDIATE_MODE wm[2] = {
+                D3D12_WRITEBUFFERIMMEDIATE_MODE_DEFAULT,
+                D3D12_WRITEBUFFERIMMEDIATE_MODE_MARKER_OUT,
+            };
+            ID3D12GraphicsCommandList6_WriteBufferImmediate(cl6, 2u, wp, wm);
+            D3D12_RESOURCE_BARRIER wbar;
+            memset(&wbar, 0, sizeof(wbar));
+            wbar.Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            wbar.Transition.pResource   = wbi_buf;
+            wbar.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            wbar.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+            wbar.Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_SOURCE;
+            ID3D12GraphicsCommandList6_ResourceBarrier(cl6, 1u, &wbar);
+            ID3D12GraphicsCommandList6_CopyBufferRegion(cl6, wbi_rb, 0ull, wbi_buf, 0ull, 256ull);
+            (void)ID3D12GraphicsCommandList6_Close(cl6);
+            w6rc = exec_and_wait(q, (ID3D12GraphicsCommandList *)cl6, fence, ev, &fval);
+            D3D12_RANGE wrr = { 0u, 256u };
+            const uint32_t *p = NULL;
+            if (SUCCEEDED(ID3D12Resource_Map(wbi_rb, 0u, &wrr, (void **)&p)) && p) {
+                wgot[0] = p[0]; wgot[1] = p[1];
+                ID3D12Resource_Unmap(wbi_rb, 0u, &r0);
+            }
+        }
+        CHECK(w6rc == 0 && wgot[0] == 0x11223344u && wgot[1] == 0x55667788u,
+              "W6b Win32 PE WriteBufferImmediate + DiscardResource + CreateCBV + CopyDescsSimple exact (0x%x, 0x%x)",
+              wgot[0], wgot[1]);
+        int w6c_16idle = run_w6c_warm_pool_rounds(dev, 16u, 4u, 3u);
+        CHECK(w6c_1idle && w6c_16idle,
+              "W6c Warm-pool overflow (1-idle 5x=%d, 16-idle 3x=%d) never serializes behind blocked waits",
+              w6c_1idle, w6c_16idle);
+        run_w6d_barrier_flush_test(dev, q, al, fence, ev, &fval, wbi_buf, wbi_rb);
+        if (cdh)     ID3D12DescriptorHeap_Release(cdh);
+        if (wbi_rb)  ID3D12Resource_Release(wbi_rb);
+        if (wbi_buf) ID3D12Resource_Release(wbi_buf);
+    }
 
     if (ts_rb) ID3D12Resource_Release(ts_rb);
     if (rp_rb) ID3D12Resource_Release(rp_rb);
