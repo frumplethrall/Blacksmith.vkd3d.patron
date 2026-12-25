@@ -91,7 +91,33 @@ void d3d12_pe_log_unhandled_qi(const char *obj, REFIID riid) {
     pe_stderr_write(line, p);
 }
 
+static int pe_stub_mark_seen(const char *fn) {
+    static uint64_t g_seen[64];
+    uint64_t h = 14695981039346656037ull;
+    const char *s = fn ? fn : "?";
+    while (*s) {
+        h ^= (uint64_t)(uint8_t)(*s++);
+        h *= 1099511628211ull;
+    }
+    if (h == 0ull) h = 1ull;
+    for (uint32_t i = 0u; i < 64u; i++) {
+        uint32_t slot = (uint32_t)((h + i) & 63u);
+        uint64_t cur  = __atomic_load_n(&g_seen[slot], __ATOMIC_ACQUIRE);
+        if (cur == h) return 1;
+        if (cur == 0ull) {
+            uint64_t exp = 0ull;
+            if (__atomic_compare_exchange_n(&g_seen[slot], &exp, h, 0,
+                                            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                return 0;
+            }
+            if (exp == h) return 1;
+        }
+    }
+    return 0;
+}
+
 void d3d12_pe_log_stub(const char *fn) {
+    if (pe_stub_mark_seen(fn)) return;
     char line[160];
     size_t p = 0u;
     p = pe_append_str(line, p, sizeof(line), "vkd3d_pe: unimplemented stub: ");
@@ -307,9 +333,30 @@ HRESULT WINAPI D3D12SerializeVersionedRootSignature(const D3D12_VERSIONED_ROOT_S
 
 /* ---- D3D12 DLL Entry Exports ---- */
 
+static int d3d12_pe_probe_fl_supported(D3D_FEATURE_LEVEL fl) {
+    return (fl == D3D_FEATURE_LEVEL_11_0 ||
+            fl == D3D_FEATURE_LEVEL_11_1 ||
+            fl == D3D_FEATURE_LEVEL_12_0) ? 1 : 0;
+}
+
 HRESULT WINAPI D3D12CreateDevice(IUnknown *adapter, D3D_FEATURE_LEVEL minimum_feature_level,
                                  REFIID riid, void **ppDevice) {
     if (ppDevice) *ppDevice = NULL;
+
+    if (!ppDevice) {
+        /* MSDN: NULL ppDevice probes creation support without instantiating a device. */
+        uint32_t fl = (uint32_t)minimum_feature_level;
+        if (fl == 0xC100u || fl == 0xC200u) return DXGI_ERROR_UNSUPPORTED;
+        if (!d3d12_pe_probe_fl_supported(minimum_feature_level)) return E_INVALIDARG;
+
+        p_vkd3d_rpc_info_t info;
+        bs_wine_patron_zero(&info, sizeof(info));
+        HRESULT hr = (HRESULT)Vkd3dRpcGetInfo(&info, (uint32_t)sizeof(info));
+        if (FAILED(hr) || info.vk_api_version < 0x00403000u) {
+            return FAILED(hr) ? hr : DXGI_ERROR_UNSUPPORTED;
+        }
+        return S_FALSE;
+    }
 
     uint64_t dev_h = 0ull;
     uint32_t desc_inc[4];
@@ -318,10 +365,6 @@ HRESULT WINAPI D3D12CreateDevice(IUnknown *adapter, D3D_FEATURE_LEVEL minimum_fe
     HRESULT hr = (HRESULT)Vkd3dRpcCreateDevice((uint32_t)minimum_feature_level, &dev_h, desc_inc);
     if (FAILED(hr) || dev_h == 0ull) return FAILED(hr) ? hr : E_FAIL;
 
-    if (!ppDevice) {
-        (void)Vkd3dRpcReleaseObj(dev_h);
-        return S_FALSE; /* MSDN: NULL ppDevice probes creation support and returns S_FALSE. */
-    }
     /* d3d12_pe_create_device_obj assumes ownership of dev_h and releases on any failure. */
     return d3d12_pe_create_device_obj(dev_h, desc_inc, adapter, riid, ppDevice);
 }
